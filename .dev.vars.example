@@ -1,4 +1,6 @@
 # Local development only. Never commit real credentials.
+# `npm run dev` uses wrangler.local.jsonc; no Cloudflare Access is needed locally.
+# Open http://localhost:8787/admin after running the local D1 migration.
 ENVIRONMENT=development
 VAULT_ROLE=combined
 DEV_AUTH_EMAIL=admin@example.com
@@ -7,7 +9,8 @@ VAULT_PUBLIC_URL=http://localhost:8787
 PROXY_PUBLIC_URL=http://localhost:8787
 VAULT_PUBLIC_HOST=localhost
 PROXY_PUBLIC_HOST=proxy.localhost
-# Local-only keys: run `npm run keygen` and paste the JSON values here.
-# Never reuse production keys locally. Rotation/runbook: docs/KEY_MANAGEMENT.md
+# Local-only keys: run `npm run keygen` and paste the JSON values (not the
+# `VAULT_KEY_CURRENT=` prefix or quotes) here. Never reuse production keys
+# locally. Rotation/runbook: docs/KEY_MANAGEMENT.md
 VAULT_KEY_CURRENT=
 VAULT_KEY_PREVIOUS=

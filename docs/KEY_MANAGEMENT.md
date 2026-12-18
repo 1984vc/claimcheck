@@ -2,7 +2,9 @@
 
 This document is the operational runbook for the Secret Vault record encryption
 keys: what they protect, how they are stored in Cloudflare, how the Worker uses
-them, and how to rotate, verify, roll back, and recover them.
+them, and how to rotate, verify, roll back, and recover them. New to the
+project? Start with the [README](../README.md) for the architecture and
+deployment steps, and see [SECURITY.md](../SECURITY.md) for the security model.
 
 ## What the vault keys are
 
@@ -101,6 +103,10 @@ connection credentials live only as sealed envelopes in D1. Local development
 and tests use plain bindings from `.dev.vars` / `vitest.config.ts`, never a
 production key.
 
+The key is bound only to a `vault` or `combined` Worker. A proxy-only Worker
+(`VAULT_ROLE=proxy`) has no key binding, D1, or Durable Object; it receives one
+short-lived execution plan at a time from the vault over private RPC.
+
 ## Secret handling
 
 - Set key values through the interactive Wrangler prompt (`wrangler secret put`)
@@ -122,7 +128,8 @@ production key.
 
 ## Initial setup (new deployment)
 
-For a fresh deployment:
+For a fresh deployment (and the surrounding Cloudflare/Access setup, see the
+[README deployment guide](../README.md#deploying-to-cloudflare)):
 
 1. Generate a keypair locally:
 

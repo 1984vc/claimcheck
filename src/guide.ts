@@ -16,9 +16,9 @@ Lifecycle:
   login -> catalog -> grant -> session -> proxy (and optional revoke)
 Never ask a human to paste a secret into chat. Never print or log tokens.
 
-EASIEST WAY — HOSTED ZERO-DEPENDENCY CLI (/cli.mjs)
----------------------------------------------------
-Download once (Node 18+, no npm install):
+EASIEST WAY — HOSTED ZERO-DEPENDENCY CLI (/v1/cli.mjs)
+------------------------------------------------------
+Download once (Node 22+, no npm install):
   curl -fsSL ${u}/v1/cli.mjs -o /tmp/grant.mjs && chmod +x /tmp/grant.mjs
 
 Then follow the lifecycle in order:
@@ -37,6 +37,7 @@ Then follow the lifecycle in order:
   4. proxy    (call upstream HTTP or Postgres SQL through ${r} using active session):
        node /tmp/grant.mjs proxy <CONNECTION_ID> /path
        node /tmp/grant.mjs sql <CONNECTION_ID> "SELECT now()"
+       node /tmp/grant.mjs wrangler <CONNECTION_ID> -- deploy
        node /tmp/grant.mjs run <CONNECTION_ID> -- <command ...>
   5. revoke   (separate subcommand when done; or pass --revoke-after to run/wrangler):
        node /tmp/grant.mjs revoke
@@ -49,7 +50,7 @@ Then follow the lifecycle in order:
   GET ${u}/v1/whoami. A va_... token is a 30-day catalog token; vs_... is the
   short-lived relay session token.
 
-Also hosted at ${u}/cli.mjs and ${u}/v1/cli.mjs. Raw curl instructions below.
+Also hosted at ${u}/v1/cli.mjs. Raw curl instructions below.
 
 THE SHORT VERSION (RAW CURL)
 ----------------------------

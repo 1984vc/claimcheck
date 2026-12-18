@@ -39,6 +39,10 @@
   // "secrets_store_secrets": [
   //   { "binding": "VAULT_KEY_PREVIOUS", "store_id": "<store-id>", "secret_name": "VAULT_KEY_CURRENT" }
   // ],
+  // Access setup (see README): create a self-hosted Access app for the vault
+  // host with your IdP/domain policy and public path bypasses for /, /llms.txt,
+  // /v1, /v1/*, /health, /assets/*. Create a second Access app for the relay
+  // host that bypasses everyone. Put the vault app's AUD tag in ACCESS_AUD.
   "vars": {
     "ENVIRONMENT": "production",
     "VAULT_ROLE": "combined",

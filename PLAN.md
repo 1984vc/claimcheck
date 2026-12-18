@@ -1,14 +1,23 @@
 # Secret Vault — design and build plan
 
-> **Historical design document.** The original plan below predates the current
-> implementation and mentions an earlier OAuth provider and two-Worker topology.
-> See `README.md` for the implemented behavior: one combined Worker by default
-> (with optional split roles), Cloudflare Access verification, SQL connections,
-> the hosted CLI, and the current security model. The unresolved future items in
-> this document are Queues audit shipping and proof-of-possession tokens.
+> **Historical design document (superseded).** This is the original design and
+> planning record, kept for rationale and history. It is **not** the current
+> implementation guide and it describes an earlier OAuth provider and
+> two-Worker topology that were not used. For the current architecture,
+> deployment, agent API, and security model, use
+> [README.md](./README.md), [docs/KEY_MANAGEMENT.md](./docs/KEY_MANAGEMENT.md),
+> and [SECURITY.md](./SECURITY.md). Where this file disagrees with those, those
+> documents win.
+>
+> **What shipped instead:** one Worker codebase with `combined`, `vault`, and
+> `proxy` roles (combined by default); Cloudflare Access + Google Workspace (or
+> another IdP) as the human gate; browser-side HPKE sealing; D1 registry; Durable
+> Object sessions with one-time `vs_...` delivery; HTTP and Postgres SQL relay;
+> agent login/catalog tokens (`va_...`) with a hosted CLI and automatic
+> waiting; WebAuthn passkeys; and the admin/account/approval UI.
 
-Status: revision 5 — implementation started (`v1` slice). See `README.md` for
-what is built and tested; sections below remain the full target design.
+Status: historical revision 5 design document. See README.md for the
+implemented behavior and tests.
 
 > **Revision 5 implementation decisions (supersede older text below):**
 >
@@ -20,19 +29,19 @@ what is built and tested; sections below remain the full target design.
 > 2. **Cloudflare Access replaces `auth.example.com` sign-in.** The vault UI and
 >    approval pages sit behind a Cloudflare Access self-hosted application with
 >    an allow policy; the Worker verifies `Cf-Access-Jwt-Assertion` (RS256,
->    issuer, audience, expiry) and fails closed without Access configuration.
->    The admin allowlist remains separate deployment configuration.
+>    issuer, audience, expiry, `kid`, and `iat`) and fails closed without Access
+>    configuration. The admin allowlist remains separate deployment
+>    configuration.
 > 3. **CSRF and Referrer-Policy.** HTML uses `Referrer-Policy: same-origin`
 >    (not `no-referrer`) because Chromium sends `Origin: null` on form POSTs
 >    under `no-referrer`, which would defeat the Origin check. CSRF still
 >    requires the double-submit token and exact Origin; `Sec-Fetch-Site`, when
 >    present, must be `same-origin`.
-> 4. **v1 scope.** Implemented: sealed D1 registry, versioning/rotation,
->    explicit-item requests, one-per-service rule, ACLs, Durable Object
->    sessions, one-time delivery, kill switch, rate limits, synchronous
->    fail-closed audit for sensitive mutations, HTTP proxy hardening, browser
->    sealing. Not yet built: SQL connectors, Queues audit pipeline, agent CLI,
->    fresh-auth (`iat`) enforcement, proof-of-possession tokens.
+> 4. **Status relative to this original plan.** Implemented since this slice:
+>    Postgres SQL connections, the hosted agent CLI and login/catalog tokens,
+>    fresh-auth (`iat`) enforcement, WebAuthn passkeys, and the public agent
+>    guide. Still not built: Cloudflare Queues audit shipping and
+>    proof-of-possession tokens.
 
 ## 1. What this is
 
