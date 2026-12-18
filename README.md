@@ -1,8 +1,8 @@
-<img src="assets/icon.svg" width="64" height="64" alt="Secret Vault">
+<img src="assets/icon.svg" width="64" height="64" alt="Claimcheck">
 
-# Secret Vault
+# Claimcheck
 
-Secret Vault is a Cloudflare-native credential broker and egress proxy for agents.
+Claimcheck is a Cloudflare-native credential broker and egress proxy for agents.
 Instead of giving an agent a long-lived API key, a human approves an explicit
 request in a browser, and the agent receives a short-lived session token that
 can call upstream services only through the relay. The relay injects the stored
@@ -22,7 +22,7 @@ key.
 
 ## Why Cloudflare-native
 
-Everything in Secret Vault maps to a Cloudflare primitive:
+Everything in Claimcheck maps to a Cloudflare primitive:
 
 | Cloudflare building block | What it does here |
 |---|---|
@@ -180,7 +180,7 @@ Requires Node.js 22.12 or newer.
 npm install
 cp .dev.vars.example .dev.vars
 npm run keygen                         # copy the JSON value into VAULT_KEY_CURRENT in .dev.vars
-npx wrangler d1 migrations apply secret-vault --local -c wrangler.local.jsonc
+npx wrangler d1 migrations apply claimcheck --local -c wrangler.local.jsonc
 npm run dev                            # builds the browser bundle and starts Wrangler
 ```
 
@@ -211,7 +211,7 @@ cp wrangler.example.jsonc wrangler.jsonc    # wrangler.jsonc is gitignored
 1. Create the D1 database:
 
    ```sh
-   npx wrangler d1 create secret-vault
+   npx wrangler d1 create claimcheck
    ```
 
    Put the returned `database_id` into `wrangler.jsonc` under
@@ -278,7 +278,7 @@ also supported for either key.
 ### 4. Apply migrations and deploy
 
 ```sh
-npx wrangler d1 migrations apply secret-vault --remote -c wrangler.jsonc
+npx wrangler d1 migrations apply claimcheck --remote -c wrangler.jsonc
 npm run deploy
 curl -sS https://grant.example.com/health
 ```
@@ -363,7 +363,7 @@ The CLI supports `--no-wait`, `--timeout <10-3600>` (default 300 seconds), and
 background a waiter instead of making the human reply “approved”.
 
 The CLI stores the 30-day `va_...` token and active session state under
-`~/.config/secret-vault/<vault-host>.json` with mode `0600` and never prints
+`~/.config/claimcheck/<vault-host>.json` with mode `0600` and never prints
 tokens in `status`. Prefer environment variables over CLI flags for tokens:
 `GRANT_CATALOG_TOKEN`, `GRANT_SESSION_TOKEN`.
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SoftAuthenticator } from "./webauthn-authenticator";
 import { verifyAssertion, verifyRegistration, WebAuthnError } from "../src/webauthn/verify";
-import { webauthnConfig, webauthnUserId } from "../src/webauthn/config";
+import { legacyWebauthnUserId, webauthnConfig, webauthnUserId } from "../src/webauthn/config";
 
 const rpId = "grant.example.com";
 const origin = "https://grant.example.com";
@@ -109,5 +109,38 @@ describe("WebAuthn verification", () => {
     await expect(
       verifyAssertion({ ...base, response: assertion, expectedChallenge: "different" }),
     ).rejects.toThrow(/challenge/);
+  });
+
+  it("accepts both current and legacy user handles during assertion", async () => {
+    const authenticator = await SoftAuthenticator.create();
+    const registration = await authenticator.makeRegistration({ challenge: "reg-handle", rpId, origin });
+    const registered = await verifyRegistration({
+      response: registration,
+      expectedChallenge: "reg-handle",
+      expectedOrigin: origin,
+      expectedRpId: rpId,
+    });
+    const current = await webauthnUserId("dev:admin@example.com");
+    const legacy = await legacyWebauthnUserId("dev:admin@example.com");
+    expect(current).not.toBe(legacy);
+    const assertion = await authenticator.makeAssertion({
+      challenge: "assert-handle",
+      rpId,
+      origin,
+      signCount: 2,
+      userHandle: legacy,
+    });
+    const verified = await verifyAssertion({
+      response: assertion,
+      expectedChallenge: "assert-handle",
+      expectedOrigin: origin,
+      expectedRpId: rpId,
+      credentialId: registered.credentialId,
+      publicKeyJwk: registered.publicKeyJwk,
+      alg: registered.alg,
+      storedSignCount: 1,
+      expectedUserHandle: [current, legacy],
+    });
+    expect(verified.newSignCount).toBe(2);
   });
 });

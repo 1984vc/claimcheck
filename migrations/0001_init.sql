@@ -1,4 +1,4 @@
--- Secret Vault — initial schema
+-- Claimcheck — initial schema
 -- Plaintext credentials never appear in D1. Connection bodies are HPKE ciphertext
 -- in connection_versions.envelope; everything else is public metadata.
 

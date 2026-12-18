@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Run Wrangler through Secret Vault's relay (including static asset uploads).
+ * Run Wrangler through Claimcheck's relay (including static asset uploads).
  *
  * Usage:
  *   VAULT_SESSION="vs_..." node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc

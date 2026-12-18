@@ -3,7 +3,7 @@ export function renderCliScript(vaultBaseUrl: string, relayBaseUrl: string): str
   const relay = relayBaseUrl.replace(/\/+$/, "");
   return `#!/usr/bin/env node
 /**
- * Secret Vault CLI — zero-dependency agent helper.
+ * Claimcheck CLI — zero-dependency agent helper.
  * Lifecycle: login -> catalog -> grant -> session -> proxy -> revoke
  *
  * Install / run:
@@ -37,7 +37,7 @@ function relayUrl() {
 
 function statePath() {
   const host = new URL(vaultUrl()).hostname.replace(/[^a-z0-9.-]/gi, "_");
-  return path.join(os.homedir(), ".config", "secret-vault", \`\${host}.json\`);
+  return path.join(os.homedir(), ".config", "claimcheck", \`\${host}.json\`);
 }
 
 function loadState() {
@@ -106,7 +106,7 @@ function parseFlags(args) {
 }
 
 function usage() {
-  console.log(\`Secret Vault CLI (\${vaultUrl()})
+  console.log(\`Claimcheck CLI (\${vaultUrl()})
 Lifecycle: login -> catalog -> grant -> session -> proxy -> revoke
 
 Commands:

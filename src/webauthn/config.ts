@@ -21,13 +21,25 @@ export function webauthnConfig(env: Pick<Env, "VAULT_PUBLIC_URL" | "WEBAUTHN_RP_
     throw new Error("WebAuthn origin must use https");
   }
   const rpId = (env.WEBAUTHN_RP_ID?.trim() || derivedHost || parsedOrigin.hostname).toLowerCase();
-  return { rpId, origin: parsedOrigin.origin, rpName: "Secret Vault" };
+  return { rpId, origin: parsedOrigin.origin, rpName: "Claimcheck" };
+}
+
+async function userIdDigest(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 /** Deterministic non-empty WebAuthn user handle derived from the Access sub. */
 export async function webauthnUserId(userId: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`secret-vault:user:${userId}`));
-  let binary = "";
-  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return userIdDigest(`claimcheck:user:${userId}`);
+}
+
+/**
+ * User handle derived with the pre-rename domain separator. Existing passkeys
+ * may still return this handle from the authenticator, so assertions accept it.
+ */
+export async function legacyWebauthnUserId(userId: string): Promise<string> {
+  return userIdDigest(`secret-vault:user:${userId}`);
 }

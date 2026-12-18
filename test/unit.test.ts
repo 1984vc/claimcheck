@@ -13,7 +13,7 @@ import {
   randomToken,
   sha256Base64Url,
 } from "../src/shared/encoding";
-import { recordAad } from "../src/shared/aad";
+import { legacyRecordAad, recordAad } from "../src/shared/aad";
 import { sealToPublicKey, openWithPrivateKey, parseEnvelope } from "../src/crypto/hpke";
 import { generateKeyConfig, testDecryptHttpRecord } from "../src/crypto/keyring";
 import { redactSecrets } from "../src/shared/headers";
@@ -228,5 +228,41 @@ describe("tokens and redaction", () => {
     expect(redacted).not.toContain("abcdefghijklmnop");
     expect(redacted).toContain("vs_<redacted>");
     expect(redacted).toContain("va_<redacted>");
+  });
+});
+
+describe("Claimcheck rename compatibility", () => {
+  it("opens records sealed with the legacy AAD domain", async () => {
+    const key = await generateKeyConfig("legacy-key");
+    const body = {
+      v: 1,
+      kind: "http",
+      service: "github",
+      origin: "https://api.github.com",
+      basePath: "/",
+      injection: { header: "Authorization", scheme: "Bearer", secret: "legacy-secret" },
+      capabilities: { read: { methods: ["GET"] } },
+      maxTtlSeconds: 900,
+      defaultTtlSeconds: 300,
+      allowedRequestHeaders: ["Accept"],
+      maxBodyBytes: 1024,
+    };
+    const aadInput = { connectionId: "github-read", version: 1, service: "github", kind: "http", kid: key.id };
+    const envelope = await sealToPublicKey({
+      plaintext: new TextEncoder().encode(JSON.stringify(body)),
+      recipientPublicKey: key.publicKey,
+      kid: key.id,
+      aad: legacyRecordAad(aadInput),
+    });
+    const opened = await testDecryptHttpRecord({
+      env: { VAULT_KEY_CURRENT: JSON.stringify(key), VAULT_KEY_PREVIOUS: "" },
+      envelope,
+      connectionId: "github-read",
+      version: 1,
+      service: "github",
+      kind: "http",
+      blockedHosts: new Set<string>(),
+    });
+    expect(opened.body.injection.secret).toBe("legacy-secret");
   });
 });

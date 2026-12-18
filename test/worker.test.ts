@@ -312,7 +312,7 @@ async function proxyFetch(token: string, path: string, init: RequestInit = {}): 
   return appFetch(`${PROXY}${path}`, { ...init, headers });
 }
 
-describe("secret vault end-to-end", () => {
+describe("claimcheck end-to-end", () => {
   beforeEach(async () => {
     await resetDb();
   });
@@ -322,13 +322,13 @@ describe("secret vault end-to-end", () => {
     expect(root.status).toBe(200);
     expect(root.headers.get("content-type")).toContain("text/plain");
     const text = await root.text();
-    expect(text).toContain("SECRET VAULT — AGENT GUIDE");
+    expect(text).toContain("CLAIMCHECK — AGENT GUIDE");
     expect(text).toContain("/v1/catalog");
     expect(text).toContain("/v1/requests");
     expect(text).toContain("X-Vault-Session");
     expect(text).toContain("get a key/credential");
     expect(text).toContain("cloudflare");
-    expect(text).toContain("Log the user in to Grant, then get the list of available credentials");
+    expect(text).toContain("Log the user in to Claimcheck, then get the list of available credentials");
     expect(text).toContain("/v1/login");
     expect(text).toContain("Send a request for the credential(s) you want to use");
     expect(text).toContain("you cannot approve for them");
@@ -345,7 +345,7 @@ describe("secret vault end-to-end", () => {
 
     const llms = await appFetch(`${VAULT}/llms.txt`);
     expect(llms.status).toBe(200);
-    expect(await llms.text()).toContain("SECRET VAULT — AGENT GUIDE");
+    expect(await llms.text()).toContain("CLAIMCHECK — AGENT GUIDE");
 
     const cli = await appFetch(`${VAULT}/cli.mjs`);
     expect(cli.status).toBe(200);
@@ -427,7 +427,7 @@ describe("secret vault end-to-end", () => {
 
     const relayGuide = await appFetch(`${PROXY}/`);
     expect(relayGuide.status).toBe(200);
-    expect(await relayGuide.text()).toContain("SECRET RELAY");
+    expect(await relayGuide.text()).toContain("CLAIMCHECK RELAY");
   });
 
   it("creates a sealed connection and serves only permitted capabilities from the authenticated catalog without exposing the secret", async () => {

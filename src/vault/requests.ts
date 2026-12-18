@@ -65,7 +65,7 @@ export async function createAccessRequest(request: Request, env: Env, publicBase
           guide: `${base}/`,
         },
         401,
-        { "WWW-Authenticate": 'Bearer realm="secret-vault-catalog"' },
+        { "WWW-Authenticate": 'Bearer realm="claimcheck-catalog"' },
       );
     }
 

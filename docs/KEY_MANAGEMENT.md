@@ -1,6 +1,6 @@
 # Encryption key management and rotation
 
-This document is the operational runbook for the Secret Vault record encryption
+This document is the operational runbook for the Claimcheck record encryption
 keys: what they protect, how they are stored in Cloudflare, how the Worker uses
 them, and how to rotate, verify, roll back, and recover them. New to the
 project? Start with the [README](../README.md) for the architecture and
@@ -46,13 +46,17 @@ never reach the Worker or D1.
 The AEAD associated data (AAD) binds each envelope to:
 
 ```text
-secret-vault:record:v1
+claimcheck:record:v1
 <connection id>
 <version>
 <service>
 <kind>
 <kid>
 ```
+
+Records sealed before the Claimcheck rename used `secret-vault:record:v1` as the
+first line; the Worker still accepts that legacy prefix when decrypting existing
+records. New records always seal with `claimcheck:record:v1`.
 
 At proxy authorization time, the Worker reads the envelope for the granted
 connection version, looks up the matching private key by `envelope.kid`, decrypts
@@ -204,7 +208,7 @@ downtime and no redeploy needed when adding or rotating connections.
    material or ciphertext):
 
    ```sh
-   npx wrangler d1 execute secret-vault --remote -c wrangler.jsonc --command \
+   npx wrangler d1 execute claimcheck --remote -c wrangler.jsonc --command \
      "SELECT c.id, c.current_version, json_extract(v.envelope, '$.kid') AS kid
       FROM connections c
       JOIN connection_versions v
@@ -295,7 +299,7 @@ the old key can be removed:
 Useful D1 check (no ciphertext or plaintext is printed):
 
 ```sh
-npx wrangler d1 execute secret-vault --remote -c wrangler.jsonc --command \
+npx wrangler d1 execute claimcheck --remote -c wrangler.jsonc --command \
   "SELECT c.id, c.current_version, json_extract(v.envelope, '$.kid') AS kid
    FROM connections c
    JOIN connection_versions v

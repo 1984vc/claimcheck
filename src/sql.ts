@@ -171,7 +171,7 @@ export async function executeSqlQueries(
     connectionTimeoutMillis: 5000,
     statement_timeout: plan.timeoutMs,
     query_timeout: plan.timeoutMs,
-    application_name: "secret-vault-sql-relay",
+    application_name: "claimcheck-sql-relay",
     ...(plan.readOnly ? { options: "-c default_transaction_read_only=on" } : {}),
   } as ConstructorParameters<typeof Client>[0]);
 

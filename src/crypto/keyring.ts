@@ -1,7 +1,7 @@
 import { base64UrlDecode, base64UrlEncode } from "../shared/encoding";
 import type { SecretBinding } from "../env";
 import type { SealedHttpBody, SealedPostgresBody, SealedEnvelope } from "../shared/types";
-import { recordAad } from "../shared/aad";
+import { recordAad, legacyRecordAad, type RecordAadInput } from "../shared/aad";
 import { createHpkeSuite, EnvelopeError, openWithPrivateKey, parseEnvelope } from "./hpke";
 import { normalizeHttpBody, normalizePostgresBody, ValidationError } from "../shared/validation";
 
@@ -91,6 +91,29 @@ export async function loadKeyring(env: {
   return keys;
 }
 
+async function openRecord(input: {
+  envelope: SealedEnvelope;
+  key: VaultKey;
+  aadInput: RecordAadInput;
+}): Promise<Uint8Array> {
+  try {
+    return await openWithPrivateKey({
+      envelope: input.envelope,
+      recipientPrivateKey: input.key.privateKey,
+      aad: recordAad(input.aadInput),
+    });
+  } catch (error) {
+    if (!(error instanceof EnvelopeError)) throw error;
+    // Accept records sealed before the Claimcheck rename so existing
+    // connections stay usable until they are rotated.
+    return openWithPrivateKey({
+      envelope: input.envelope,
+      recipientPrivateKey: input.key.privateKey,
+      aad: legacyRecordAad(input.aadInput),
+    });
+  }
+}
+
 export async function currentPublicKey(env: {
   VAULT_KEY_CURRENT?: SecretBinding;
 }): Promise<{ kid: string; publicKey: string }> {
@@ -113,17 +136,16 @@ export async function testDecryptHttpRecord(input: {
   const keys = await loadKeyring(input.env);
   const key = keys.get(envelope.kid);
   if (!key) throw new EnvelopeError("unknown vault key id");
-  const aad = recordAad({
-    connectionId: input.connectionId,
-    version: input.version,
-    service: input.service,
-    kind: input.kind,
-    kid: key.id,
-  });
-  const plaintext = await openWithPrivateKey({
+  const plaintext = await openRecord({
     envelope,
-    recipientPrivateKey: key.privateKey,
-    aad,
+    key,
+    aadInput: {
+      connectionId: input.connectionId,
+      version: input.version,
+      service: input.service,
+      kind: input.kind,
+      kid: key.id,
+    },
   });
   let parsed: unknown;
   try {
@@ -156,16 +178,16 @@ export async function decryptHttpVersion(input: {
   const envelope = parseEnvelope(input.envelope);
   const key = input.keys.get(envelope.kid);
   if (!key) throw new EnvelopeError("unknown vault key id");
-  const pt = await openWithPrivateKey({
+  const pt = await openRecord({
     envelope,
-    recipientPrivateKey: key.privateKey,
-    aad: recordAad({
+    key,
+    aadInput: {
       connectionId: input.connectionId,
       version: input.version,
       service: input.service,
       kind: input.kind,
       kid: key.id,
-    }),
+    },
   });
   let parsed: unknown;
   try {
@@ -193,16 +215,16 @@ export async function testDecryptPostgresRecord(input: {
   const keys = await loadKeyring(input.env);
   const key = keys.get(envelope.kid);
   if (!key) throw new EnvelopeError("unknown vault key id");
-  const plaintext = await openWithPrivateKey({
+  const plaintext = await openRecord({
     envelope,
-    recipientPrivateKey: key.privateKey,
-    aad: recordAad({
+    key,
+    aadInput: {
       connectionId: input.connectionId,
       version: input.version,
       service: input.service,
       kind: input.kind,
       kid: key.id,
-    }),
+    },
   });
   let parsed: unknown;
   try {
@@ -235,16 +257,16 @@ export async function decryptPostgresVersion(input: {
   const envelope = parseEnvelope(input.envelope);
   const key = input.keys.get(envelope.kid);
   if (!key) throw new EnvelopeError("unknown vault key id");
-  const pt = await openWithPrivateKey({
+  const pt = await openRecord({
     envelope,
-    recipientPrivateKey: key.privateKey,
-    aad: recordAad({
+    key,
+    aadInput: {
       connectionId: input.connectionId,
       version: input.version,
       service: input.service,
       kind: input.kind,
       kid: key.id,
-    }),
+    },
   });
   let parsed: unknown;
   try {

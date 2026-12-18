@@ -386,7 +386,7 @@ export function createVaultApp(): Hono<AppEnv> {
     }
     return jsonResponse({
       ok: true,
-      service: "secret-vault",
+      service: "claimcheck",
       keyLoaded,
       role: c.env.VAULT_ROLE ?? "combined",
       accessConfigured: isAccessConfigured(c.env),
@@ -476,11 +476,11 @@ export function createVaultApp(): Hono<AppEnv> {
             guide: `${urls.vault}/`,
           },
           401,
-          { "WWW-Authenticate": 'Bearer realm="secret-vault-catalog"' },
+          { "WWW-Authenticate": 'Bearer realm="claimcheck-catalog"' },
         );
       }
       return jsonResponse({
-        service: "secret-vault",
+        service: "claimcheck",
         authenticated: true,
         valid: true,
         account: { email: agent.email },
@@ -526,7 +526,7 @@ export function createVaultApp(): Hono<AppEnv> {
             guide: `${urls.vault}/`,
           },
           401,
-          { "WWW-Authenticate": 'Bearer realm="secret-vault-catalog"' },
+          { "WWW-Authenticate": 'Bearer realm="claimcheck-catalog"' },
         );
       }
 
@@ -559,7 +559,7 @@ export function createVaultApp(): Hono<AppEnv> {
           ? `No permitted connection matches service "${serviceFilter}". Ask a human admin to add it and grant your account access at ${urls.vault}/admin.`
           : "Pick a connection whose service matches the target (for example cloudflare); note its id, capabilities, and basePath (the relay path is appended to basePath).";
       return jsonResponse({
-        service: "secret-vault",
+        service: "claimcheck",
         authenticated: true,
         account: { email: agent.email },
         catalogScope: "permitted connections and capabilities for this account",

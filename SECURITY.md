@@ -12,7 +12,7 @@ that does not belong to you.
 
 ## Scope and design notes
 
-Secret Vault is a credential broker. The vault is the trust anchor for stored
+Claimcheck is a credential broker. The vault is the trust anchor for stored
 credentials; the browser seals each connection locally with HPKE, D1 stores
 ciphertext plus public metadata, and there is no credential reveal endpoint.
 The relay injects an upstream credential only after the vault authorizes a

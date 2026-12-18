@@ -1,7 +1,7 @@
 import type { Env } from "./env";
 import type { Identity } from "./shared/types";
 import { randomToken } from "./shared/encoding";
-import { webauthnConfig, webauthnUserId } from "./webauthn/config";
+import { legacyWebauthnUserId, webauthnConfig, webauthnUserId } from "./webauthn/config";
 import type { AssertionResponseJSON, RegistrationResponseJSON } from "./webauthn/verify";
 import { WebAuthnError, verifyAssertion, verifyRegistration } from "./webauthn/verify";
 
@@ -277,7 +277,10 @@ export async function verifyManagePasskey(input: {
     publicKeyJwk,
     alg: passkey.alg,
     storedSignCount: passkey.sign_count,
-    expectedUserHandle: await webauthnUserId(input.identity.sub),
+    expectedUserHandle: [
+      await webauthnUserId(input.identity.sub),
+      await legacyWebauthnUserId(input.identity.sub),
+    ],
   });
   const consumed = await consumePasskeyChallenge(input.db, challenge.id);
   if (!consumed) throw new WebAuthnError("passkey verification challenge was already used");
@@ -340,7 +343,10 @@ export async function verifyApprovalPasskey(input: {
     publicKeyJwk,
     alg: passkey.alg,
     storedSignCount: passkey.sign_count,
-    expectedUserHandle: await webauthnUserId(input.identity.sub),
+    expectedUserHandle: [
+      await webauthnUserId(input.identity.sub),
+      await legacyWebauthnUserId(input.identity.sub),
+    ],
   });
   const consumed = await consumePasskeyChallenge(input.db, challenge.id);
   if (!consumed) throw new WebAuthnError("passkey verification challenge was already used");

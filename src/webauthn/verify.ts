@@ -268,7 +268,7 @@ export async function verifyAssertion(input: {
   publicKeyJwk: JsonWebKey;
   alg: number;
   storedSignCount: number;
-  expectedUserHandle?: string;
+  expectedUserHandle?: string | string[];
 }): Promise<AssertionResult> {
   const response = input.response;
   if (!response || typeof response !== "object" || !response.response || typeof response.response !== "object") {
@@ -300,6 +300,9 @@ export async function verifyAssertion(input: {
   const backedUp = (flags & 0x10) !== 0;
 
   if (input.expectedUserHandle) {
+    const expectedUserHandles = Array.isArray(input.expectedUserHandle)
+      ? input.expectedUserHandle
+      : [input.expectedUserHandle];
     const userHandle = response.response.userHandle;
     if (typeof userHandle === "string" && userHandle.length > 0) {
       let actual: string;
@@ -308,7 +311,7 @@ export async function verifyAssertion(input: {
       } catch {
         throw new WebAuthnError("userHandle is malformed");
       }
-      if (!constantTimeEqualStrings(actual, input.expectedUserHandle)) {
+      if (!expectedUserHandles.some((expected) => constantTimeEqualStrings(actual, expected))) {
         throw new WebAuthnError("passkey user handle did not match");
       }
     }

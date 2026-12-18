@@ -7,8 +7,8 @@ function base(baseUrl: string): string {
 export function agentGuideText(baseUrl: string, relayBaseUrl = ""): string {
   const u = base(baseUrl);
   const r = base(relayBaseUrl || baseUrl);
-  return `SECRET VAULT — AGENT GUIDE
-==========================
+  return `CLAIMCHECK — AGENT GUIDE
+========================
 
 You are talking to a human-approved credential broker at ${u}.
 It does NOT return raw API keys or passwords.
@@ -43,7 +43,7 @@ Then follow the lifecycle in order:
        node /tmp/grant.mjs revoke
 
   Tokens are saved by the CLI with mode 0600 in
-  ~/.config/secret-vault/<vault-host>.json (override the catalog token with
+  ~/.config/claimcheck/<vault-host>.json (override the catalog token with
   GRANT_CATALOG_TOKEN or the session token with GRANT_SESSION_TOKEN). Use
   "node /tmp/grant.mjs status" for non-secret local status, or
   "node /tmp/grant.mjs whoami" to validate the saved va_... token against
@@ -88,7 +88,7 @@ IF THE USER ASKED: "get a key/credential from ${u} for cloudflare"
 Follow these steps in order. The service name comes from the catalog ("cloudflare",
 "github", "openai", ...). There is no magic endpoint that returns a raw key.
 
-STEP 1 — Log the user in to Grant, then get the list of available credentials
+STEP 1 — Log the user in to Claimcheck, then get the list of available credentials
   If you do not already hold a valid 30-day agent catalog token (va_...):
     curl -sS -X POST ${u}/v1/login -H 'content-type: application/json' -d '{"label":"<agent-name>"}'
   Send the human to the returned loginUrl in a browser to sign in through Cloudflare
@@ -307,7 +307,7 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
   const u = base(baseUrl);
   const r = base(relayBaseUrl || baseUrl);
   return {
-    service: "secret-vault",
+    service: "claimcheck",
     description:
       "Human-approved credential broker for agents. Discover connections, create an access request, have a human approve it in a browser, poll once for a short-lived session token, then call the relay. The vault never returns raw credentials to agents.",
     guide: `${u}/`,
@@ -317,7 +317,7 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
     relay: r,
     lifecycle: ["login", "catalog", "grant", "session", "proxy", "revoke"],
     tokenPersistence: {
-      catalogToken: "va_... token from POST /v1/login; 30 days, used only for /v1/catalog and /v1/whoami. Save privately (hosted CLI writes ~/.config/secret-vault/<vault-host>.json with mode 0600) or pass in env GRANT_CATALOG_TOKEN.",
+      catalogToken: "va_... token from POST /v1/login; 30 days, used only for /v1/catalog and /v1/whoami. Save privately (hosted CLI writes ~/.config/claimcheck/<vault-host>.json with mode 0600) or pass in env GRANT_CATALOG_TOKEN.",
       sessionToken: "vs_... one-time short-lived relay session token from GET /v1/requests/<id>; pass as X-Vault-Session or Authorization: Bearer. Env: GRANT_SESSION_TOKEN.",
       status: "The hosted CLI `status` prints non-secret local status and the state file path; `whoami` validates the catalog token against GET /v1/whoami.",
     },
@@ -487,7 +487,7 @@ export function agentGuideHtml(baseUrl: string, relayBaseUrl = ""): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Secret Vault — Agent &amp; Human Guide</title>
+  <title>Claimcheck — Agent &amp; Human Guide</title>
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/app.css">
 </head>
@@ -496,7 +496,7 @@ export function agentGuideHtml(baseUrl: string, relayBaseUrl = ""): string {
     <a class="brand-link" href="/">
       <span class="brand-mark">${shieldIcon}</span>
       <span class="brand-text">
-        <span class="brand-name">Secret Vault</span>
+        <span class="brand-name">Claimcheck</span>
         <span class="brand-sub">Credential Broker</span>
       </span>
     </a>
@@ -510,7 +510,7 @@ export function agentGuideHtml(baseUrl: string, relayBaseUrl = ""): string {
   <main class="public-main">
     <section class="hero">
       <div class="hero-eyebrow">Human-Approved Credential Broker</div>
-      <h1>Secret Vault — Agent Guide</h1>
+      <h1>Claimcheck — Agent Guide</h1>
       <p class="hero-lead">Agents never receive raw API keys or database passwords. Discover available connections, request scoped access, let a human approve in a browser, and call upstream services through the relay with a short-lived session token.</p>
       <div class="hero-links">
         <a class="button primary" href="/admin">Sign in / Admin</a>

@@ -315,7 +315,7 @@ export async function handleProxyRequest(request: Request, env: Env): Promise<Re
       return jsonResponse(
         {
           ok: true,
-          service: "secret-vault",
+          service: "claimcheck",
           role: env.VAULT_ROLE ?? "combined",
           agentGuide: `${guideUrl}/`,
           llmsTxt: `${guideUrl}/llms.txt`,
@@ -326,7 +326,7 @@ export async function handleProxyRequest(request: Request, env: Env): Promise<Re
     }
     if ((url.pathname === "/" || url.pathname === "/llms.txt") && request.method === "GET") {
       return new Response(
-        `SECRET RELAY — DATA PLANE FOR SECRET VAULT
+        `CLAIMCHECK RELAY — DATA PLANE FOR CLAIMCHECK
 
 This relay injects a credential into upstream requests. It does NOT issue credentials.
 First read the full agent guide at:

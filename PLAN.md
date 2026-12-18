@@ -1,4 +1,4 @@
-# Secret Vault — design and build plan
+# Claimcheck — design and build plan
 
 > **Historical design document (superseded).** This is the original design and
 > planning record, kept for rationale and history. It is **not** the current

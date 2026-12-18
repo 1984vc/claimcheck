@@ -69,7 +69,7 @@ function layout(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="${escapeHtml(context.csrf)}">
-  <title>${escapeHtml(title)} — Secret Vault</title>
+  <title>${escapeHtml(title)} — Claimcheck</title>
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/app.css">
 </head>
@@ -79,7 +79,7 @@ function layout(
       <a class="brand-link" href="${context.admin ? "/admin" : "/account/sessions"}">
         <span class="brand-mark">${ICONS.shield}</span>
         <span class="brand-text">
-          <span class="brand-name">Secret Vault</span>
+          <span class="brand-name">Claimcheck</span>
           <span class="brand-sub">Credential Broker</span>
         </span>
       </a>
@@ -134,7 +134,7 @@ export function homePage(context: PageContext, env: { killSwitch: boolean; acces
     context,
     `<div class="page-header">
       <div class="page-header-text">
-        <h1>Secret Vault</h1>
+        <h1>Claimcheck</h1>
         <p class="page-subtitle">Signed in as <strong>${escapeHtml(context.identity.email)}</strong> via ${
           context.identity.source === "access" ? "Cloudflare Access" : "local development mode"
         }.</p>
@@ -167,7 +167,7 @@ export function standaloneMessagePage(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(title)} — Secret Vault</title>
+  <title>${escapeHtml(title)} — Claimcheck</title>
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/app.css">
 </head>
