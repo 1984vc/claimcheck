@@ -110,16 +110,24 @@ function usage() {
 Lifecycle: login -> catalog -> grant -> session -> proxy -> revoke
 
 Commands:
-  login [--label NAME] [--ttl-days 30]
+  login [--label NAME] [--ttl-days 30] [--timeout 300] [--no-wait]
       Start agent login, print loginUrl for the human to authorize via
-      Cloudflare Access, wait for approval, and save the 30-day va_... token.
+      Cloudflare Access, wait for approval (up to --timeout seconds), and save
+      the 30-day va_... token. Use --no-wait followed by "grant wait" to run
+      the waiter in the background while showing loginUrl to the human.
 
   catalog [--service NAME]
       List connections & capabilities permitted for your account (uses va_...).
 
-  grant <conn:cap> [conn2:cap2 ...] --reason "..." [--ttl 300] [--label NAME] [--print-token]
+  grant <conn:cap> [conn2:cap2 ...] --reason "..." [--ttl 300] [--label NAME] [--timeout 300] [--no-wait] [--print-token]
       (alias: request) Request a short-lived vs_... credential session, print
-      approveUrl, wait via long-poll (?wait=55), and save the session locally.
+      approveUrl, wait via long-poll (?wait=55) up to --timeout seconds, and
+      save the session locally. Use --no-wait + "grant wait" in the background
+      so the human does not need to reply after clicking Approve.
+
+  wait [grant|login] [--timeout 300] [--print-token]
+      Wait for a pending request started with --no-wait (via ?wait=55 long-poll
+      for grants or 2s polling for logins) and save the token automatically.
 
   proxy <connection> <path> [-X METHOD] [-H "Key: Value"] [-d BODY]
       (alias: http) Call an HTTP connection through \${relayUrl()} using the
@@ -147,27 +155,27 @@ Commands:
 \`);
 }
 
-async function cmdLogin(args) {
-  const { flags } = parseFlags(args);
-  const label = typeof flags.label === "string" ? flags.label : "grant-cli";
-  const body = { label };
-  if (flags["ttl-days"]) body.ttlDays = Number(flags["ttl-days"]);
+function parseTimeoutMs(flags, fallbackSec = 300) {
+  const raw = flags.timeout !== undefined ? Number(flags.timeout) : fallbackSec;
+  if (!Number.isFinite(raw) || raw < 10 || raw > 3600) {
+    die("--timeout must be between 10 and 3600 seconds");
+  }
+  return Math.floor(raw) * 1000;
+}
 
-  const res = await fetch(\`\${vaultUrl()}/v1/login\`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const created = await res.json().catch(() => ({}));
-  if (!res.ok) die(\`login failed (\${res.status}): \${JSON.stringify(created)}\`);
-
-  console.error(\`Authorize this agent in your browser (Cloudflare Access):\\n  \${created.loginUrl}\\n\`);
-  console.error("Waiting for authorization...");
-
-  while (Date.now() < created.expiresAt + 5000) {
-    const poll = await fetch(created.pollUrl, {
-      headers: { Authorization: \`Bearer \${created.pollToken}\` },
-    });
+async function waitForPendingLogin(pending, flags) {
+  const timeoutMs = parseTimeoutMs(flags, 300);
+  const deadline = Math.min(Date.now() + timeoutMs, (pending.expiresAt || Date.now() + timeoutMs) + 5000);
+  while (Date.now() < deadline) {
+    let poll;
+    try {
+      poll = await fetch(pending.pollUrl, {
+        headers: { Authorization: \`Bearer \${pending.pollToken}\` },
+      });
+    } catch {
+      await sleep(2000);
+      continue;
+    }
     const data = await poll.json().catch(() => ({}));
     if (poll.status === 200 && data.token) {
       const state = loadState();
@@ -175,6 +183,7 @@ async function cmdLogin(args) {
       state.catalogTokenId = data.tokenId;
       state.catalogExpiresAt = data.expiresAt;
       state.catalogLabel = data.label;
+      delete state.pendingLogin;
       saveState(state);
       console.log(
         JSON.stringify(
@@ -196,9 +205,115 @@ async function cmdLogin(args) {
       await sleep(2000);
       continue;
     }
+    const state = loadState();
+    delete state.pendingLogin;
+    saveState(state);
     die(\`login did not succeed (\${poll.status}): \${JSON.stringify(data)}\`);
   }
-  die("login timed out");
+  const state = loadState();
+  delete state.pendingLogin;
+  saveState(state);
+  die("login timed out waiting for approval");
+}
+
+async function waitForPendingGrant(pending, flags) {
+  const timeoutMs = parseTimeoutMs(flags, 300);
+  const deadline = Math.min(Date.now() + timeoutMs, (pending.expiresAt || Date.now() + timeoutMs) + 5000);
+  const basePollUrl = pending.pollUrl;
+  while (Date.now() < deadline) {
+    const remainingSec = Math.max(1, Math.min(55, Math.ceil((deadline - Date.now()) / 1000)));
+    const url = \`\${basePollUrl}?wait=\${remainingSec}\`;
+    let poll;
+    try {
+      poll = await fetch(url, {
+        headers: { Authorization: \`Bearer \${pending.pollToken}\` },
+      });
+    } catch {
+      await sleep(2000);
+      continue;
+    }
+    const data = await poll.json().catch(() => ({}));
+    if (poll.status === 200 && data.token) {
+      const state = loadState();
+      state.sessionToken = data.token;
+      state.sessionExpiresAt = data.expiresAt;
+      state.connectionIds = data.connectionIds;
+      delete state.pendingGrant;
+      saveState(state);
+      console.log(
+        JSON.stringify(
+          {
+            status: "approved",
+            connectionIds: data.connectionIds,
+            expiresAt: data.expiresAt,
+            stateFile: statePath(),
+            ...(flags["print-token"] ? { token: data.token } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    if (poll.status === 202) continue;
+    const state = loadState();
+    delete state.pendingGrant;
+    saveState(state);
+    die(\`request did not succeed (\${poll.status}): \${JSON.stringify(data)}\`);
+  }
+  const state = loadState();
+  delete state.pendingGrant;
+  saveState(state);
+  die("request timed out waiting for approval");
+}
+
+async function cmdLogin(args) {
+  const { flags } = parseFlags(args);
+  const label = typeof flags.label === "string" ? flags.label : "grant-cli";
+  const body = { label };
+  if (flags["ttl-days"]) body.ttlDays = Number(flags["ttl-days"]);
+
+  const res = await fetch(\`\${vaultUrl()}/v1/login\`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const created = await res.json().catch(() => ({}));
+  if (!res.ok) die(\`login failed (\${res.status}): \${JSON.stringify(created)}\`);
+
+  const pending = {
+    loginId: created.loginId,
+    loginUrl: created.loginUrl,
+    pollUrl: created.pollUrl,
+    pollToken: created.pollToken,
+    expiresAt: created.expiresAt,
+    createdAt: Date.now(),
+  };
+  const state = loadState();
+  state.pendingLogin = pending;
+  saveState(state);
+
+  if (flags["no-wait"]) {
+    console.log(
+      JSON.stringify(
+        {
+          status: "pending",
+          kind: "login",
+          loginId: created.loginId,
+          loginUrl: created.loginUrl,
+          expiresAt: created.expiresAt,
+          stateFile: statePath(),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  console.error(\`Authorize this agent in your browser (Cloudflare Access):\\n  \${created.loginUrl}\\n\`);
+  console.error(\`Waiting for authorization (up to \${Math.round(parseTimeoutMs(flags, 300) / 1000)}s)...\`);
+  await waitForPendingLogin(pending, flags);
 }
 
 async function cmdCatalog(args) {
@@ -249,40 +364,65 @@ async function cmdGrant(args) {
   if (res.status === 401) die("Catalog token expired or revoked. Run: grant login");
   if (!res.ok) die(\`request failed (\${res.status}): \${JSON.stringify(created)}\`);
 
-  console.error(\`Approve this access request in your browser:\\n  \${created.approveUrl}\\n\`);
-  console.error("Waiting for approval...");
+  const pending = {
+    requestId: created.requestId,
+    approveUrl: created.approveUrl,
+    pollUrl: created.pollUrl,
+    waitUrl: created.waitUrl,
+    pollToken: created.pollToken,
+    expiresAt: created.expiresAt,
+    createdAt: Date.now(),
+  };
+  state.pendingGrant = pending;
+  saveState(state);
 
-  const waitUrl = created.waitUrl || \`\${created.pollUrl}?wait=55\`;
-  while (Date.now() < created.expiresAt + 5000) {
-    const poll = await fetch(waitUrl, {
-      headers: { Authorization: \`Bearer \${created.pollToken}\` },
-    });
-    const data = await poll.json().catch(() => ({}));
-    if (poll.status === 200 && data.token) {
-      const state = loadState();
-      state.sessionToken = data.token;
-      state.sessionExpiresAt = data.expiresAt;
-      state.connectionIds = data.connectionIds;
-      saveState(state);
-      console.log(
-        JSON.stringify(
-          {
-            status: "approved",
-            connectionIds: data.connectionIds,
-            expiresAt: data.expiresAt,
-            stateFile: statePath(),
-            ...(flags["print-token"] ? { token: data.token } : {}),
-          },
-          null,
-          2,
-        ),
-      );
-      return;
-    }
-    if (poll.status === 202) continue;
-    die(\`request did not succeed (\${poll.status}): \${JSON.stringify(data)}\`);
+  if (flags["no-wait"]) {
+    console.log(
+      JSON.stringify(
+        {
+          status: "pending",
+          kind: "grant",
+          requestId: created.requestId,
+          approveUrl: created.approveUrl,
+          expiresAt: created.expiresAt,
+          stateFile: statePath(),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
   }
-  die("request timed out");
+
+  console.error(\`Approve this access request in your browser:\\n  \${created.approveUrl}\\n\`);
+  console.error(\`Waiting for approval (up to \${Math.round(parseTimeoutMs(flags, 300) / 1000)}s)...\`);
+  await waitForPendingGrant(pending, flags);
+}
+
+async function cmdWait(args) {
+  const { positional, flags } = parseFlags(args);
+  const kind = positional[0];
+  const state = loadState();
+  if (kind === "login") {
+    if (!state.pendingLogin) die("No pending login found. Run: grant login --no-wait");
+    await waitForPendingLogin(state.pendingLogin, flags);
+    return;
+  }
+  if (kind === "grant") {
+    if (!state.pendingGrant) die("No pending grant found. Run: grant grant <conn:cap> --reason \\"...\\" --no-wait");
+    await waitForPendingGrant(state.pendingGrant, flags);
+    return;
+  }
+  const hasGrant = Boolean(state.pendingGrant);
+  const hasLogin = Boolean(state.pendingLogin);
+  if (!hasGrant && !hasLogin) {
+    die("No pending login or grant found. Run: grant login --no-wait or grant grant ... --no-wait");
+  }
+  if (hasGrant && (!hasLogin || (state.pendingGrant.createdAt || 0) >= (state.pendingLogin.createdAt || 0))) {
+    await waitForPendingGrant(state.pendingGrant, flags);
+    return;
+  }
+  await waitForPendingLogin(state.pendingLogin, flags);
 }
 
 function requireSession() {
@@ -504,6 +644,9 @@ switch (cmd) {
   case "grant":
   case "request":
     await cmdGrant(rest);
+    break;
+  case "wait":
+    await cmdWait(rest);
     break;
   case "proxy":
   case "http":

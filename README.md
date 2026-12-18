@@ -271,11 +271,16 @@ curl -fsSL https://grant.example.com/v1/cli.mjs -o ~/.local/bin/grant && chmod +
 grant login
 grant whoami
 grant catalog --service cloudflare
-grant grant cloudflare-read:read --reason "inspect zones"
+grant grant cloudflare-read:read --reason "inspect zones" --timeout 300
 grant proxy cloudflare-read /client/v4/zones
 grant sql my-postgres "select now()"
 grant status
 grant revoke
+
+# Non-interactive agent harness: create without blocking, then run wait in background
+# so the agent resumes automatically as soon as the human clicks Approve:
+grant grant cloudflare-read:read --reason "inspect zones" --no-wait
+grant wait grant --timeout 300
 ```
 
 The CLI stores the 30-day `va_...` token and active session state under

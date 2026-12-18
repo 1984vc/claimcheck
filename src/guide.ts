@@ -23,11 +23,17 @@ Download once (Node 18+, no npm install):
 
 Then follow the lifecycle in order:
   1. login    (once every 30 days; human authorizes via Cloudflare Access):
-       node /tmp/grant.mjs login --label <agent-name>
+       node /tmp/grant.mjs login --label <agent-name> [--timeout 300]
+       # Non-interactive agent harness? Use --no-wait, then run "wait" in background:
+       node /tmp/grant.mjs login --label <agent-name> --no-wait
+       node /tmp/grant.mjs wait login --timeout 300   # run in background, show loginUrl to human
   2. catalog  (list credentials permitted for this user using saved va_... token):
        node /tmp/grant.mjs catalog --service <service>
   3. grant    (request access; human approves; CLI waits via ?wait=55 and saves vs_... session):
-       node /tmp/grant.mjs grant <CONNECTION_ID>:read --reason "<why>"
+       node /tmp/grant.mjs grant <CONNECTION_ID>:read --reason "<why>" [--timeout 300]
+       # Non-interactive agent harness? Use --no-wait, start "wait" in background, show approveUrl:
+       node /tmp/grant.mjs grant <CONNECTION_ID>:read --reason "<why>" --no-wait
+       node /tmp/grant.mjs wait grant --timeout 300   # wakes automatically on approval; human never has to reply "approved"
   4. proxy    (call upstream HTTP or Postgres SQL through ${r} using active session):
        node /tmp/grant.mjs proxy <CONNECTION_ID> /path
        node /tmp/grant.mjs sql <CONNECTION_ID> "SELECT now()"
@@ -124,12 +130,12 @@ STEP 2 — Send a request for the credential(s) you want to use (requires your v
       "expiresAt": 1760000000000
     }
 
-STEP 3 — Ask the human to approve (you cannot approve for them)
-  Show the human the approveUrl from the response.
-  They open approveUrl in a browser, sign in through Cloudflare Access, review the
-  exact items, and approve (possibly with a passkey if the connection requires
-  one). Keep the pollToken private; the human never needs it.
-  Wait until the request is approved or expires.
+STEP 3 — Ask the human to approve and wait automatically (you cannot approve for them)
+  Show the human the approveUrl from the response as a clickable link.
+  Start a background waiter (e.g. "grant wait --timeout 300" or a background
+  ?wait=55 long-poll loop with a 300s timeout) BEFORE ending your turn so you
+  resume automatically the instant they click Approve — do NOT make the human
+  come back and type "approved". Keep pollToken private; the human never needs it.
 
 STEP 4 — Wait or poll for the one-time session token
   Long-poll (recommended for curl; holds open up to 55s and returns immediately on approval):
