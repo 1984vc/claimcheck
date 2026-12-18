@@ -16,9 +16,8 @@ key.
 
 ## Screenshots
 
-> **Screenshot placeholder** — add screenshots here. Suggested shots: admin
-> overview, write-only connection form, approval page (desktop), and approval
-> page (mobile).
+<img width="1063" height="699" alt="image" src="https://github.com/user-attachments/assets/b21fdd66-baca-45ad-9c23-557fb457881a" />
+
 
 ## Why Cloudflare-native
 
