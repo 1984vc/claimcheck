@@ -1,0 +1,36 @@
+{
+  "name": "secret-vault",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Cloudflare-native credential vault and egress proxy: one Worker codebase, runnable as vault, proxy, or combined.",
+  "license": "MIT",
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "dev": "npm run build:client && wrangler dev -c wrangler.local.jsonc",
+    "deploy": "npm run build:client && wrangler deploy -c wrangler.jsonc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build:client && vitest run",
+    "test:watch": "vitest",
+    "keygen": "node scripts/keygen.mjs"
+  },
+  "dependencies": {
+    "@hpke/core": "^1.10.1",
+    "@hpke/dhkem-x25519": "^1.8.1",
+    "hono": "^5.0.3",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^5.20261214.1",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

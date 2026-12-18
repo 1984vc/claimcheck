@@ -1,0 +1,60 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "secret-vault",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./public"
+  },
+  // Replace the example hosts and IDs below with your own zone/account values.
+  "routes": [
+    { "pattern": "grant.example.com", "custom_domain": true },
+    { "pattern": "relay.example.com", "custom_domain": true }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "secret-vault",
+      "database_id": "00000000-0000-4000-8000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SESSIONS", "class_name": "VaultSession" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["VaultSession"] }
+  ],
+  // VAULT_KEY_CURRENT (and optional VAULT_KEY_PREVIOUS during rotation) are
+  // encrypted Worker secrets set with `wrangler secret put`. A Secrets Store
+  // binding also works instead of a Worker secret:
+  // "secrets_store_secrets": [
+  //   { "binding": "VAULT_KEY_PREVIOUS", "store_id": "<store-id>", "secret_name": "VAULT_KEY_CURRENT" }
+  // ],
+  "vars": {
+    "ENVIRONMENT": "production",
+    "VAULT_ROLE": "combined",
+    "VAULT_PUBLIC_URL": "https://grant.example.com",
+    "PROXY_PUBLIC_URL": "https://relay.example.com",
+    "VAULT_PUBLIC_HOST": "grant.example.com",
+    "PROXY_PUBLIC_HOST": "relay.example.com",
+    "BLOCKED_UPSTREAM_HOSTS": "grant.example.com,relay.example.com",
+    "WEBAUTHN_RP_ID": "grant.example.com",
+    "WEBAUTHN_ORIGIN": "https://grant.example.com",
+    "ACCESS_TEAM_DOMAIN": "https://<your-team>.cloudflareaccess.com",
+    "ACCESS_AUD": "<access-app-audience-tag>",
+    "ADMIN_EMAILS": "admin@example.com",
+    "ADMIN_SUBS": "",
+    "PENDING_TTL_SECONDS": "600",
+    "DELIVERY_TTL_SECONDS": "120",
+    "DEFAULT_TTL_SECONDS": "300"
+  }
+}

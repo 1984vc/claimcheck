@@ -1,0 +1,535 @@
+export function renderCliScript(vaultBaseUrl: string, relayBaseUrl: string): string {
+  const vault = vaultBaseUrl.replace(/\/+$/, "");
+  const relay = relayBaseUrl.replace(/\/+$/, "");
+  return `#!/usr/bin/env node
+/**
+ * Secret Vault CLI — zero-dependency agent helper.
+ * Lifecycle: login -> catalog -> grant -> session -> proxy -> revoke
+ *
+ * Install / run:
+ *   curl -fsSL ${vault}/v1/cli.mjs -o ~/.local/bin/grant && chmod +x ~/.local/bin/grant
+ *   grant login
+ *   grant catalog [--service cloudflare]
+ *   grant grant <connection>:<capability> --reason "why"
+ *   grant proxy <connection> /path [-X POST -d '{}']
+ *   grant sql <connection> "SELECT now()"
+ *   grant wrangler <connection> -- deploy
+ *   grant whoami
+ *   grant status
+ *   grant revoke
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import { spawn } from "node:child_process";
+
+const DEFAULT_VAULT_URL = ${JSON.stringify(vault)};
+const DEFAULT_RELAY_URL = ${JSON.stringify(relay)};
+
+function vaultUrl() {
+  return (process.env.GRANT_URL || DEFAULT_VAULT_URL).replace(/\\/+$/, "");
+}
+
+function relayUrl() {
+  return (process.env.GRANT_RELAY_URL || DEFAULT_RELAY_URL).replace(/\\/+$/, "");
+}
+
+function statePath() {
+  const host = new URL(vaultUrl()).hostname.replace(/[^a-z0-9.-]/gi, "_");
+  return path.join(os.homedir(), ".config", "secret-vault", \`\${host}.json\`);
+}
+
+function loadState() {
+  try {
+    return JSON.parse(fs.readFileSync(statePath(), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function saveState(next) {
+  const file = statePath();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify(next, null, 2) + "\\n", { mode: 0o600 });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function die(msg, code = 1) {
+  console.error(msg);
+  process.exit(code);
+}
+
+function parseFlags(args) {
+  const positional = [];
+  const flags = {};
+  const multi = {};
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--") {
+      flags["--"] = args.slice(i + 1);
+      break;
+    }
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      if (eq > 0) {
+        const k = arg.slice(2, eq);
+        const v = arg.slice(eq + 1);
+        flags[k] = v;
+        (multi[k] ||= []).push(v);
+      } else {
+        const k = arg.slice(2);
+        const next = args[i + 1];
+        if (next !== undefined && !next.startsWith("-")) {
+          flags[k] = next;
+          (multi[k] ||= []).push(next);
+          i += 1;
+        } else {
+          flags[k] = true;
+        }
+      }
+    } else if (arg === "-X" || arg === "-H" || arg === "-d") {
+      const k = arg.slice(1);
+      const next = args[i + 1];
+      if (next === undefined) die(\`Missing value for \${arg}\`);
+      flags[k] = next;
+      (multi[k] ||= []).push(next);
+      i += 1;
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { positional, flags, multi };
+}
+
+function usage() {
+  console.log(\`Secret Vault CLI (\${vaultUrl()})
+Lifecycle: login -> catalog -> grant -> session -> proxy -> revoke
+
+Commands:
+  login [--label NAME] [--ttl-days 30]
+      Start agent login, print loginUrl for the human to authorize via
+      Cloudflare Access, wait for approval, and save the 30-day va_... token.
+
+  catalog [--service NAME]
+      List connections & capabilities permitted for your account (uses va_...).
+
+  grant <conn:cap> [conn2:cap2 ...] --reason "..." [--ttl 300] [--label NAME] [--print-token]
+      (alias: request) Request a short-lived vs_... credential session, print
+      approveUrl, wait via long-poll (?wait=55), and save the session locally.
+
+  proxy <connection> <path> [-X METHOD] [-H "Key: Value"] [-d BODY]
+      (alias: http) Call an HTTP connection through \${relayUrl()} using the
+      active vs_... session token.
+
+  sql <connection> "<SQL>" [--max-rows 1000]
+      Run SQL against a Postgres connection through \${relayUrl()}.
+
+  wrangler <connection> [--revoke-after] -- <wrangler args...>
+      Run Wrangler through \${relayUrl()} (handles asset upload JWTs).
+
+  run <connection> [--revoke-after] -- <command ...>
+      Run any command with GRANT_SESSION_TOKEN and GRANT_RELAY_BASE set in env.
+      Keeps the session alive by default; pass --revoke-after to revoke on exit.
+
+  whoami
+      Validate the saved va_... catalog token against GET /v1/whoami and
+      print account, label, expiry, and the state file path.
+
+  status
+      Show saved catalog token and active session status (without printing tokens).
+
+  revoke
+      Revoke the active vs_... session token and clear it locally.
+\`);
+}
+
+async function cmdLogin(args) {
+  const { flags } = parseFlags(args);
+  const label = typeof flags.label === "string" ? flags.label : "grant-cli";
+  const body = { label };
+  if (flags["ttl-days"]) body.ttlDays = Number(flags["ttl-days"]);
+
+  const res = await fetch(\`\${vaultUrl()}/v1/login\`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const created = await res.json().catch(() => ({}));
+  if (!res.ok) die(\`login failed (\${res.status}): \${JSON.stringify(created)}\`);
+
+  console.error(\`Authorize this agent in your browser (Cloudflare Access):\\n  \${created.loginUrl}\\n\`);
+  console.error("Waiting for authorization...");
+
+  while (Date.now() < created.expiresAt + 5000) {
+    const poll = await fetch(created.pollUrl, {
+      headers: { Authorization: \`Bearer \${created.pollToken}\` },
+    });
+    const data = await poll.json().catch(() => ({}));
+    if (poll.status === 200 && data.token) {
+      const state = loadState();
+      state.catalogToken = data.token;
+      state.catalogTokenId = data.tokenId;
+      state.catalogExpiresAt = data.expiresAt;
+      state.catalogLabel = data.label;
+      saveState(state);
+      console.log(
+        JSON.stringify(
+          {
+            status: "logged_in",
+            tokenId: data.tokenId,
+            label: data.label,
+            expiresAt: data.expiresAt,
+            stateFile: statePath(),
+            ...(flags["print-token"] ? { token: data.token } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    if (poll.status === 202) {
+      await sleep(2000);
+      continue;
+    }
+    die(\`login did not succeed (\${poll.status}): \${JSON.stringify(data)}\`);
+  }
+  die("login timed out");
+}
+
+async function cmdCatalog(args) {
+  const { flags } = parseFlags(args);
+  const state = loadState();
+  const token = (process.env.GRANT_CATALOG_TOKEN || state.catalogToken || "").trim();
+  if (!token) die("Not logged in. Run: grant login");
+
+  const qs = typeof flags.service === "string" ? \`?service=\${encodeURIComponent(flags.service)}\` : "";
+  const res = await fetch(\`\${vaultUrl()}/v1/catalog\${qs}\`, {
+    headers: { Authorization: \`Bearer \${token}\` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) die("Catalog token expired or revoked. Run: grant login");
+  if (!res.ok) die(\`catalog failed (\${res.status}): \${JSON.stringify(data)}\`);
+  console.log(JSON.stringify(data, null, 2));
+}
+
+async function cmdGrant(args) {
+  const { positional, flags } = parseFlags(args);
+  if (positional.length === 0) die("Usage: grant grant <connection>:<capability> --reason \\"...\\"");
+  const reason = typeof flags.reason === "string" ? flags.reason : "";
+  if (!reason) die("--reason is required");
+  const ttlSeconds = flags.ttl ? Number(flags.ttl) : undefined;
+  const label = typeof flags.label === "string" ? flags.label : "grant-cli";
+
+  const items = positional.map((spec) => {
+    const idx = spec.indexOf(":");
+    if (idx <= 0 || idx === spec.length - 1) die(\`Invalid item "\${spec}" — use <connection>:<capability>\`);
+    const item = { connection: spec.slice(0, idx), capability: spec.slice(idx + 1) };
+    if (ttlSeconds !== undefined) item.ttlSeconds = ttlSeconds;
+    return item;
+  });
+
+  const state = loadState();
+  const catalogToken = (process.env.GRANT_CATALOG_TOKEN || state.catalogToken || "").trim();
+  if (!catalogToken) die("Not logged in. Run: grant login");
+
+  const res = await fetch(\`\${vaultUrl()}/v1/requests\`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      Authorization: \`Bearer \${catalogToken}\`,
+    },
+    body: JSON.stringify({ reason, label, items }),
+  });
+  const created = await res.json().catch(() => ({}));
+  if (res.status === 401) die("Catalog token expired or revoked. Run: grant login");
+  if (!res.ok) die(\`request failed (\${res.status}): \${JSON.stringify(created)}\`);
+
+  console.error(\`Approve this access request in your browser:\\n  \${created.approveUrl}\\n\`);
+  console.error("Waiting for approval...");
+
+  const waitUrl = created.waitUrl || \`\${created.pollUrl}?wait=55\`;
+  while (Date.now() < created.expiresAt + 5000) {
+    const poll = await fetch(waitUrl, {
+      headers: { Authorization: \`Bearer \${created.pollToken}\` },
+    });
+    const data = await poll.json().catch(() => ({}));
+    if (poll.status === 200 && data.token) {
+      const state = loadState();
+      state.sessionToken = data.token;
+      state.sessionExpiresAt = data.expiresAt;
+      state.connectionIds = data.connectionIds;
+      saveState(state);
+      console.log(
+        JSON.stringify(
+          {
+            status: "approved",
+            connectionIds: data.connectionIds,
+            expiresAt: data.expiresAt,
+            stateFile: statePath(),
+            ...(flags["print-token"] ? { token: data.token } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    if (poll.status === 202) continue;
+    die(\`request did not succeed (\${poll.status}): \${JSON.stringify(data)}\`);
+  }
+  die("request timed out");
+}
+
+function requireSession() {
+  const state = loadState();
+  const token = (process.env.GRANT_SESSION_TOKEN || state.sessionToken || "").trim();
+  if (!token) die("No active session. Run: grant grant <connection>:<capability> --reason \\"...\\"");
+  return token;
+}
+
+async function cmdProxy(args) {
+  const { positional, flags, multi } = parseFlags(args);
+  const [connection, rawPath] = positional;
+  if (!connection || !rawPath) die("Usage: grant proxy <connection> <path> [-X METHOD] [-H 'Header: Val'] [-d BODY]");
+  const token = requireSession();
+  const method = String(flags.X || flags.method || (flags.d !== undefined ? "POST" : "GET")).toUpperCase();
+  const cleanPath = rawPath.startsWith("/") ? rawPath : \`/\${rawPath}\`;
+  const headers = { "X-Vault-Session": token };
+  for (const h of multi.H || []) {
+    const idx = h.indexOf(":");
+    if (idx > 0) headers[h.slice(0, idx).trim()] = h.slice(idx + 1).trim();
+  }
+  let body;
+  if (flags.d !== undefined) {
+    body = String(flags.d);
+    if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+      headers["Content-Type"] = "application/json";
+    }
+  }
+  const res = await fetch(\`\${relayUrl()}/v1/http/\${encodeURIComponent(connection)}\${cleanPath}\`, {
+    method,
+    headers,
+    body,
+  });
+  const buf = Buffer.from(await res.arrayBuffer());
+  process.stdout.write(buf);
+  if (!res.ok) {
+    console.error(\`\\nHTTP \${res.status}\`);
+    process.exit(1);
+  }
+}
+
+async function cmdSql(args) {
+  const { positional, flags } = parseFlags(args);
+  const [connection, sql] = positional;
+  if (!connection || !sql) die('Usage: grant sql <connection> "SELECT ..." [--max-rows 1000]');
+  const token = requireSession();
+  const payload = { sql };
+  if (flags["max-rows"]) payload.maxRows = Number(flags["max-rows"]);
+  const res = await fetch(\`\${relayUrl()}/v1/sql/\${encodeURIComponent(connection)}/query\`, {
+    method: "POST",
+    headers: { "X-Vault-Session": token, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  console.log(text);
+  if (!res.ok) process.exit(1);
+}
+
+async function cmdWrangler(args) {
+  const { positional, flags } = parseFlags(args);
+  const connection = positional[0];
+  const wranglerArgs = flags["--"] || positional.slice(1);
+  if (!connection || wranglerArgs.length === 0) die("Usage: grant wrangler <connection> -- <wrangler args...>");
+  const token = requireSession();
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = chunks.length ? Buffer.concat(chunks) : undefined;
+      const rawUrl = req.url || "/";
+      const stripped = rawUrl.startsWith("/client/v4") ? rawUrl.slice("/client/v4".length) || "/" : rawUrl;
+      const isAssetUpload = stripped.includes("/workers/assets/upload");
+      const target = \`\${relayUrl()}/v1/http/\${encodeURIComponent(connection)}\${stripped}\`;
+      const headers = {};
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lower = k.toLowerCase();
+        if (["host", "connection", "content-length", "transfer-encoding"].includes(lower)) continue;
+        if (!isAssetUpload && lower === "authorization") continue;
+        if (v !== undefined) headers[k] = v;
+      }
+      headers["X-Vault-Session"] = token;
+      const upstream = await fetch(target, {
+        method: req.method,
+        headers,
+        body: ["GET", "HEAD"].includes(req.method || "GET") ? undefined : body,
+      });
+      const respBuf = Buffer.from(await upstream.arrayBuffer());
+      const outHeaders = {};
+      upstream.headers.forEach((v, k) => {
+        if (!["content-encoding", "transfer-encoding", "connection"].includes(k.toLowerCase())) outHeaders[k] = v;
+      });
+      res.writeHead(upstream.status, outHeaders);
+      res.end(respBuf);
+    } catch (err) {
+      res.writeHead(502, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "relay_shim_error", message: String(err) }));
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const child = spawn("npx", ["wrangler", ...wranglerArgs], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      CLOUDFLARE_API_BASE_URL: \`http://127.0.0.1:\${port}/client/v4\`,
+      CLOUDFLARE_API_TOKEN: token,
+      WRANGLER_HIDE_BANNER: "true",
+    },
+  });
+  child.on("exit", async (code, signal) => {
+    server.close();
+    if (flags["revoke-after"]) {
+      await cmdRevoke().catch(() => {});
+    }
+    if (signal) process.kill(process.pid, signal);
+    process.exit(code ?? 1);
+  });
+}
+
+async function cmdRun(args) {
+  const { positional, flags } = parseFlags(args);
+  const connection = positional[0];
+  const cmdArgs = flags["--"] || positional.slice(1);
+  if (!connection || cmdArgs.length === 0) {
+    die("Usage: grant run <connection> [--revoke-after] -- <command ...>");
+  }
+  const token = requireSession();
+  const [bin, ...binArgs] = cmdArgs;
+  const child = spawn(bin, binArgs, {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      GRANT_SESSION_TOKEN: token,
+      GRANT_RELAY_BASE: \`\${relayUrl()}/v1/http/\${encodeURIComponent(connection)}\`,
+      GRANT_SQL_URL: \`\${relayUrl()}/v1/sql/\${encodeURIComponent(connection)}/query\`,
+    },
+  });
+  child.on("exit", async (code, signal) => {
+    if (flags["revoke-after"]) {
+      await cmdRevoke().catch(() => {});
+    }
+    if (signal) process.kill(process.pid, signal);
+    process.exit(code ?? 1);
+  });
+}
+
+async function cmdWhoami() {
+  const state = loadState();
+  const token = (process.env.GRANT_CATALOG_TOKEN || state.catalogToken || "").trim();
+  if (!token) die("Not logged in. Run: grant login");
+  const res = await fetch(\`\${vaultUrl()}/v1/whoami\`, {
+    headers: { Authorization: \`Bearer \${token}\` },
+  });
+  const data = await res.json().catch(() => ({}));
+  console.log(JSON.stringify({ ...data, stateFile: statePath() }, null, 2));
+  if (!res.ok) process.exit(1);
+}
+
+async function cmdStatus() {
+  const state = loadState();
+  const now = Date.now();
+  console.log(
+    JSON.stringify(
+      {
+        vaultUrl: vaultUrl(),
+        relayUrl: relayUrl(),
+        stateFile: statePath(),
+        catalogLogin: state.catalogToken
+          ? {
+              active: (state.catalogExpiresAt || 0) > now,
+              label: state.catalogLabel || null,
+              remainingHours: Math.max(0, Math.round(((state.catalogExpiresAt || 0) - now) / 3600000)),
+            }
+          : null,
+        session: state.sessionToken
+          ? {
+              active: (state.sessionExpiresAt || 0) > now,
+              connectionIds: state.connectionIds || [],
+              remainingSeconds: Math.max(0, Math.round(((state.sessionExpiresAt || 0) - now) / 1000)),
+            }
+          : null,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+async function cmdRevoke() {
+  const state = loadState();
+  const token = (process.env.GRANT_SESSION_TOKEN || state.sessionToken || "").trim();
+  if (!token) {
+    console.log(JSON.stringify({ status: "no_active_session" }));
+    return;
+  }
+  const res = await fetch(\`\${vaultUrl()}/v1/revoke\`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  delete state.sessionToken;
+  delete state.sessionExpiresAt;
+  delete state.connectionIds;
+  saveState(state);
+  const data = await res.json().catch(() => ({}));
+  console.log(JSON.stringify(data, null, 2));
+}
+
+const [cmd, ...rest] = process.argv.slice(2);
+switch (cmd) {
+  case "login":
+    await cmdLogin(rest);
+    break;
+  case "catalog":
+    await cmdCatalog(rest);
+    break;
+  case "grant":
+  case "request":
+    await cmdGrant(rest);
+    break;
+  case "proxy":
+  case "http":
+    await cmdProxy(rest);
+    break;
+  case "sql":
+    await cmdSql(rest);
+    break;
+  case "wrangler":
+    await cmdWrangler(rest);
+    break;
+  case "run":
+    await cmdRun(rest);
+    break;
+  case "whoami":
+    await cmdWhoami();
+    break;
+  case "status":
+    await cmdStatus();
+    break;
+  case "revoke":
+    await cmdRevoke();
+    break;
+  default:
+    usage();
+    process.exit(cmd && cmd !== "help" && cmd !== "--help" && cmd !== "-h" ? 1 : 0);
+}
+`;
+}

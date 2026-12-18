@@ -1,0 +1,49 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "secret-vault-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./public"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "secret-vault",
+      "database_id": "11111111-1111-4111-8111-111111111111",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SESSIONS", "class_name": "VaultSession" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["VaultSession"] }
+  ],
+  // Local/test config: the vault key is supplied by .dev.vars or test bindings,
+  // not by a remote Secrets Store binding. Production lives in wrangler.jsonc.
+  "vars": {
+    "ENVIRONMENT": "development",
+    "VAULT_ROLE": "combined",
+    "VAULT_PUBLIC_URL": "http://localhost:8787",
+    "PROXY_PUBLIC_URL": "http://localhost:8787",
+    "VAULT_PUBLIC_HOST": "localhost",
+    "PROXY_PUBLIC_HOST": "proxy.localhost",
+    "BLOCKED_UPSTREAM_HOSTS": "grant.example.com,relay.example.com,auth.example.com",
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    "ADMIN_EMAILS": "",
+    "ADMIN_SUBS": "",
+    "PENDING_TTL_SECONDS": "600",
+    "DELIVERY_TTL_SECONDS": "120",
+    "DEFAULT_TTL_SECONDS": "300"
+  }
+}
