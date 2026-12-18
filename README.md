@@ -1,6 +1,36 @@
-<img src="assets/icon.svg" width="64" height="64" alt="Claimcheck">
+> [!WARNING]
+> **Alpha software.** Claimcheck is early-stage and not ready for serious
+> production use. Don't trust it with credentials you can't afford to lose.
+> The API, data model, and deployment details may change.
 
-# Claimcheck
+<p align="center">
+  <img src="assets/icon.svg" width="96" height="96" alt="Claimcheck logo: a shield with a keyhole">
+</p>
+
+<h1 align="center">Claimcheck</h1>
+
+<p align="center"><strong>Human-approved credential broker and egress proxy for agents.</strong></p>
+
+<p align="center">
+  <sub>Give agents short-lived, item-scoped access to APIs and Postgres<br>without ever handing them the raw credential.</sub>
+</p>
+
+<p align="center">
+  <img alt="Cloudflare Workers" src="https://img.shields.io/badge/Cloudflare-Workers-F38020">
+  <img alt="Node.js 22.12 or newer" src="https://img.shields.io/badge/Node.js-22.12%2B-5FA04E">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea043">
+  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-ffb000">
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> •
+  <a href="#screenshots">Screenshots</a> •
+  <a href="#how-it-works">How it works</a> •
+  <a href="#cli-and-api">CLI and API</a> •
+  <a href="#deploying-to-cloudflare">Deploy</a> •
+  <a href="#project-layout">Layout</a> •
+  <a href="#development">Development</a>
+</p>
 
 Claimcheck is a Cloudflare-native credential broker and egress proxy for agents.
 Instead of giving an agent a long-lived API key, a human approves an explicit
@@ -9,60 +39,187 @@ can call upstream services only through the relay. The relay injects the stored
 credential; the agent never sees the raw secret.
 
 It is a replacement for a self-hosted agent vault (inspired by Infisical Agent
-Vault) built to run on Cloudflare's developer platform. There is no server,
-container, database, or custom login service to operate. The whole product is a
-Worker codebase plus D1, Durable Objects, Cloudflare Access, and one encryption
-key.
+Vault) built on Cloudflare Workers, D1, Durable Objects, and Cloudflare Access.
+There is no server, container, database process, or custom login service to
+operate: the whole product is one Worker codebase plus its Cloudflare bindings
+and one encryption key.
+
+<details>
+<summary>Contents</summary>
+
+- [Screenshots](#screenshots)
+- [Use it when, and when not to](#use-it-when-and-when-not-to)
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Why Cloudflare-native](#why-cloudflare-native)
+- [CLI and API](#cli-and-api)
+- [Deploying to Cloudflare](#deploying-to-cloudflare)
+- [Configuration reference](#configuration-reference)
+- [Security notes and design deviations](#security-notes-and-design-deviations)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [License](#license)
+
+</details>
 
 ## Screenshots
 
-<img width="1063" height="699" alt="image" src="https://github.com/user-attachments/assets/b21fdd66-baca-45ad-9c23-557fb457881a" />
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/b21fdd66-baca-45ad-9c23-557fb457881a" width="820" alt="Claimcheck approval page for a passkey-protected Cloudflare write request, showing the requester, reason, selected item, TTL, and approve and deny buttons.">
+  <br>
+  <sub>Approval page: review the exact items, capability, TTL, and passkey requirement before approving.</sub>
+</p>
 
+<p align="center"><sub>More screenshots (admin overview, connection form, mobile approval) coming soon.</sub></p>
 
-## Why Cloudflare-native
+## Use it when, and when not to
 
-Everything in Claimcheck maps to a Cloudflare primitive:
+Use it when you want:
 
-| Cloudflare building block | What it does here |
-|---|---|
-| **Workers** | Serves the vault UI/API and the relay from one codebase (combined mode by default, or split into vault and proxy Workers). |
-| **D1** | Stores the sealed connection registry, public metadata, users, ACLs, groups, audit events, agent tokens, and rate limits. |
-| **Durable Objects** | `VaultSession` owns request state: approval, item-level grants, one-time token delivery, expiry, and revocation. |
-| **Cloudflare Access** | The human identity gate for `/admin`, `/approve/*`, `/account/*`, and agent login approvals. Use Google Workspace, another IdP, or an email policy; no OAuth broker to build. |
-| **Workers secrets / Secrets Store** | Holds the single long-lived HPKE record key (`VAULT_KEY_CURRENT`, plus optional `VAULT_KEY_PREVIOUS` during rotation). No per-credential bindings. |
-| **Cloudflare DNS, TLS, and custom domains** | Terminates public traffic for the vault and relay hostnames (`grant.example.com`, `relay.example.com`). |
-| **D1-backed WebAuthn** | Optional passkeys for step-up approval; stored and verified by the Worker. |
+- **An agent to use a credential without ever seeing it.** The agent gets a
+  short-lived `vs_...` session token; the relay injects the stored credential
+  upstream and returns only the upstream response.
+- **A human approval step for every session.** Requests are explicit item lists,
+  the approval page shows exactly what is being requested, and items can require
+  a fresh passkey assertion.
+- **To add or rotate credentials without redeploying the relay.** The sealed
+  connection lives in D1; the Worker reads it at request time and existing
+  sessions stay pinned to the version they were approved against.
+- **A Cloudflare-native deployment.** One Worker codebase serves the vault,
+  relay, admin UI, and agent API using D1, Durable Objects, and Access.
 
-That architecture buys the properties that matter for a credential broker:
+Do not use it when you need:
 
-- **Nothing to host or patch.** There is no origin server, reverse proxy, or
-  database process. Removing per-credential Worker bindings also means adding
-  or rotating a connection is a D1 write, not a deployment.
-- **Credentials stay write-only.** The browser seals a connection body with HPKE
-  to the vault public key before upload. D1 stores ciphertext and public
-  metadata; there is no reveal endpoint.
-- **Identity is delegated to Access.** The Worker verifies Cloudflare's signed
-  JWT itself (signature, issuer, audience, expiry, and `iat`) and fails closed.
-  `/admin` has a second, narrower admin allowlist.
-- **The relay is stateless.** In split mode a proxy-only Worker has no D1,
-  Durable Object, or key binding. In combined mode the two hostnames keep the
-  data plane off the admin origin.
-- **Everything scales at the edge.** Requests, approvals, sessions, and relay
-  calls are ordinary Cloudflare requests with D1/Durable Object coordination.
+- **A raw key or password for a client that cannot call a proxy.** Claimcheck is
+  a relay, not a secret dispenser, and there is no reveal endpoint.
+- **A raw `psql` wire proxy.** Postgres connections are queried through
+  `POST /v1/sql/{connection}/query`; a wire-protocol proxy is not built yet.
+- **Proof-of-possession tokens.** `vs_...` session tokens are bearer tokens
+  today. Keep TTLs short and revoke them when done.
+- **A compliance-certified audit pipeline.** Audit events are stored in D1;
+  queues-based audit shipping and external SIEM export are not built yet.
+
+## Quick start
+
+Requires Node.js 22.12 or newer. Everything below runs locally against a local
+D1 database and never touches a production binding.
+
+```sh
+npm install
+cp .dev.vars.example .dev.vars && npm run keygen
+# paste the VAULT_KEY_CURRENT JSON value into .dev.vars
+npx wrangler d1 migrations apply claimcheck --local -c wrangler.local.jsonc
+npm run dev
+```
+
+Open <http://localhost:8787/admin>. Local development uses
+`wrangler.local.jsonc` and listens on port 8787. The first page you see is the
+admin UI signed in as the `DEV_AUTH_EMAIL` address from `.dev.vars`.
+
+> [!NOTE]
+> Local development and tests accept `DEV_AUTH_EMAIL` or the `X-Dev-Email`
+> request header instead of a Cloudflare Access JWT. That fallback is rejected
+> when `ENVIRONMENT=production`.
+
+For checks:
+
+```sh
+npm test          # unit, WebAuthn, Access JWT, and end-to-end Worker tests
+npm run typecheck
+```
 
 ## How it works
 
-```text
- Admin browser                    Agent                         Human
-   │ seals connection locally       │                              │
-   ▼                               ▼                              ▼
- vault Worker (/admin, /account, /approve) ◄── request ────► Cloudflare Access
-   │  D1: sealed versions + metadata, ACLs, audit, agent tokens
-   │  Durable Object: requests, grants, one-time token delivery
-   │  private VaultRpc (split mode): authorize one relay request
-   ▼
- relay Worker (/v1/http/*, /v1/sql/*) ── injects credential ──► upstream API / Postgres
+In the default combined mode, one Worker serves both the Access-protected vault
+hostname and the public relay hostname. Split mode separates the same code into
+a vault Worker and a stateless proxy Worker.
+
+```mermaid
+flowchart LR
+  Admin["Admin browser"] -->|"HPKE sealed upload"| Vault["Vault Worker<br/>/admin, /approve"]
+  Agent["Agent"] -->|"va_... catalog token"| Vault
+  Human["Human"] -->|"Cloudflare Access"| Vault
+  Vault --> D1[("D1<br/>connections, ACLs, tokens, audit")]
+  Vault --> Sessions[("VaultSession DO<br/>requests, grants, one-time tokens")]
+  Agent -->|"vs_... session token"| Relay["Relay Worker<br/>/v1/http, /v1/sql"]
+  Relay -->|"authorize"| Vault
+  Relay -->|"injected credential"| Upstream["Upstream API or Postgres"]
 ```
+
+- **Vault Worker.** Serves the admin UI, approval pages, account pages, and agent
+  API. It verifies Cloudflare Access JWTs and coordinates requests through
+  Durable Objects.
+- **Relay Worker.** Handles `/v1/http/*` and `/v1/sql/*`. It forwards an HTTP
+  request or runs a Postgres query only after the vault returns an allow plan,
+  then injects the sealed upstream credential. In split mode it has no D1,
+  Durable Object, or key binding.
+- **D1.** Stores the sealed connection registry, public metadata, users, ACLs,
+  groups, audit events, agent tokens, and rate limits.
+- **Durable Object.** `VaultSession` owns each request's approval state,
+  item-level grants, one-time token delivery, expiry, and revocation.
+
+### Agent lifecycle
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant H as Human
+    participant V as Vault Worker
+    participant R as Relay Worker
+    participant U as Upstream
+
+    A->>V: POST /v1/login {label}
+    V-->>A: loginUrl + pollToken
+    H->>V: Cloudflare Access sign-in and authorize
+    A->>V: GET /v1/login/:id (Bearer pollToken)
+    V-->>A: one-time va_... catalog token
+    A->>V: GET /v1/catalog
+    V-->>A: permitted connections and capabilities
+    A->>V: POST /v1/requests {items, reason}
+    V-->>A: approveUrl + pollToken
+    H->>V: GET /approve/:id, then POST to approve
+    A->>V: GET /v1/requests/:id?wait=55
+    V-->>A: one-time vs_... session token
+    A->>R: /v1/http or /v1/sql + X-Vault-Session
+    R->>V: authorize(session, connection, method, path)
+    V-->>R: allow + sealed plan
+    R->>U: request with injected credential
+    U-->>R: response
+    R-->>A: response
+```
+
+The short version:
+
+```text
+1. POST /v1/login             { label, ttlDays? } -> loginUrl, pollUrl, pollToken
+2. Human opens loginUrl, signs in through Cloudflare Access, and authorizes
+3. GET /v1/login/:id          Bearer <pollToken> -> one-time va_... catalog token
+4. GET /v1/whoami             Bearer <va_...> -> account, token label/expiry
+5. GET /v1/catalog            Bearer <va_...> -> permitted connections + basePath hints
+6. POST /v1/requests          Bearer <va_...> + explicit items, reason, label?
+7. Show approveUrl; human approves in a browser (passkey if required)
+8. GET /v1/requests/:id       Bearer <pollToken> (or ?wait=55, or wsUrl) -> one-time vs_...
+9. Call the relay with X-Vault-Session: vs_... (or Authorization: Bearer vs_...)
+10. POST /v1/revoke           { token: "vs_..." }
+```
+
+A `va_...` catalog token is valid for 30 days by default (1–90 days) and starts
+when a human approves the login request. `/v1/catalog` is never available
+without a token and returns only connections and capabilities permitted for
+that user. A `vs_...` session token is scoped to the approved connections,
+capabilities, and TTL; its TTL starts at approval, not at request creation.
+
+Requests are explicit item lists, never bundles: approval grants only the
+selected items. A request, approval, or session cannot contain two connections
+with the same `service`. ACLs (direct user permissions and flat groups,
+allow-only union) are checked at approval and again on every credential
+release. Removing a permission or group membership, or suspending a user, stops
+existing sessions on the next call. An admin kill switch halts proxy
+authorization immediately.
+
+The request's Durable Object delivers the one-time `vs_...` token once, storing
+only its SHA-256 hash, then enforces expiry and revocation. Token holders can
+revoke their own session, and admins can revoke sessions from the admin UI.
 
 ### Write-only connections
 
@@ -83,54 +240,21 @@ rollback, and recovery.
 The vault host is an Access-protected self-hosted application. Configure an
 Access policy for the people who may use the vault (for example, a Google
 Workspace email-domain policy). The Worker verifies the
-`Cf-Access-Jwt-Assertion` header on every human route and fails closed when
-Access is not configured.
+`Cf-Access-Jwt-Assertion` header on every human route (signature, issuer,
+audience, expiry, and `iat`) and fails closed when Access is not configured.
 
-`/admin` also requires an identity on the separate `ADMIN_EMAILS` /
-`ADMIN_SUBS` allowlist. Sensitive admin writes and passkey enrollment/removal
-require a recent Access sign-in (within 15 minutes), with styled reauth and
-logout pages. A connection can optionally require a fresh passkey assertion at
-approval time.
-
-### Agent lifecycle
-
-```text
-1. POST /v1/login             { label, ttlDays? } -> loginUrl, pollUrl, pollToken
-2. Human opens loginUrl, signs in through Cloudflare Access, and authorizes
-3. GET /v1/login/:id          Bearer <pollToken> -> 202 pending, 200 one-time va_... catalog token
-4. GET /v1/whoami             Bearer <va_...> -> account, token label/expiry (401 if invalid/revoked)
-5. GET /v1/catalog            Bearer <va_...> -> permitted connections/capabilities + basePath hints
-6. POST /v1/requests          Bearer <va_...> + { items: [{ connection, capability, ttlSeconds? }], reason, label? }
-7. Show approveUrl to the human; they approve in a browser (Access + passkey if required)
-8. GET /v1/requests/:id       Bearer <pollToken> (or ?wait=55, or wsUrl) -> one-time vs_... token
-9. Call the relay with X-Vault-Session: vs_... (or Authorization: Bearer vs_...)
-10. POST /v1/revoke           { token: "vs_..." }
-```
-
-A `va_...` catalog token is valid for 30 days by default (1–90 days) and starts
-when a human approves the login request. `/v1/catalog` is never available
-without a token; it returns only connections and capabilities permitted for
-that user. A `vs_...` session token is scoped to the approved connections,
-capabilities, and TTL; its TTL starts at approval, not at request creation.
-
-Requests are explicit item lists, never bundles: approval grants only the
-selected items. A request, approval, or session cannot contain two connections
-with the same `service`. ACLs (direct user permissions and flat groups,
-allow-only union) are checked at approval and again on every credential
-release. Removing a permission, group membership, or suspending a user stops
-existing sessions on the next call.
-
-The request's Durable Object delivers the one-time `vs_...` token once, storing
-only its SHA-256 hash, then enforces expiry and revocation. Token holders can
-revoke their own session. An admin kill switch halts proxy authorization
-immediately.
+`/admin` also requires an identity on the separate `ADMIN_EMAILS` / `ADMIN_SUBS`
+allowlist. Sensitive admin writes and passkey enrollment/removal require a
+recent Access sign-in (within 15 minutes), with styled reauth and logout pages.
+A connection can optionally require a fresh passkey assertion at approval time.
 
 ### HTTP and SQL relay
 
-The relay accepts `X-Vault-Session: vs_...` or `Authorization: Bearer vs_...`
-and forwards the request to the connection's sealed upstream origin. `<path>`
-is appended to the connection's `basePath` from the catalog; a path that already
-includes `basePath` is also accepted without double-prefixing.
+For HTTP connections, the relay accepts `X-Vault-Session: vs_...` or
+`Authorization: Bearer vs_...` and forwards the request to the connection's
+sealed upstream origin. `<path>` is appended to the connection's `basePath` from
+the catalog; a path that already includes `basePath` is also accepted without
+double-prefixing.
 
 The relay filters caller headers, refuses redirects, strips
 `Set-Cookie`/CORS/hop-by-hop headers, caps body size and time, returns
@@ -140,7 +264,7 @@ relay hostname.
 
 For `kind: "postgres"` connections, use the SQL endpoint:
 
-```text
+```http
 POST https://relay.example.com/v1/sql/{connection}/query
 X-Vault-Session: vs_<sessionId>.<secret>
 Content-Type: application/json
@@ -154,9 +278,9 @@ The body also accepts `statements` (up to 20 statements) and optional `maxRows`
 SQL connections are sealed in the same write-only registry with host, port,
 database, user, password, TLS mode (`verify-full` default), capabilities, TTL
 limits, and `requirePasskey`. SQL capabilities are always treated as `sql` risk
-and require human browser approval. Capability names containing `read` run in
-a read-only transaction; use a least-privilege database role as the real SQL
-permission boundary. A raw `psql` wire proxy is not built yet.
+and require human browser approval. Capability names containing `read` run in a
+read-only transaction; use a least-privilege database role as the real SQL
+permission boundary.
 
 ### Roles and host separation
 
@@ -171,30 +295,122 @@ permission boundary. A raw `psql` wire proxy is not built yet.
 - **`proxy`**: data plane only, calling the vault over a private service
   binding. A proxy-only deployment needs no D1, Durable Object, or key binding.
 
-## Quick start (local development)
+## Why Cloudflare-native
 
-Requires Node.js 22.12 or newer.
+Everything in Claimcheck maps to a Cloudflare primitive:
 
-```sh
-npm install
-cp .dev.vars.example .dev.vars
-npm run keygen                         # copy the JSON value into VAULT_KEY_CURRENT in .dev.vars
-npx wrangler d1 migrations apply claimcheck --local -c wrangler.local.jsonc
-npm run dev                            # builds the browser bundle and starts Wrangler
+| Cloudflare building block | What it does here |
+|---|---|
+| **Workers** | Serves the vault UI/API and the relay from one codebase (combined by default, or split into vault and proxy Workers). |
+| **D1** | Stores the sealed connection registry, public metadata, users, ACLs, groups, audit events, agent tokens, and rate limits. |
+| **Durable Objects** | `VaultSession` owns request state: approval, item-level grants, one-time token delivery, expiry, and revocation. |
+| **Cloudflare Access** | The human identity gate for `/admin`, `/approve/*`, `/account/*`, and agent login approvals. Use Google Workspace, another IdP, or an email policy; no OAuth broker to build. |
+| **Workers secrets / Secrets Store** | Holds the single long-lived HPKE record key (`VAULT_KEY_CURRENT`, plus optional `VAULT_KEY_PREVIOUS` during rotation). No per-credential bindings. |
+| **Cloudflare DNS, TLS, and custom domains** | Terminates public traffic for the vault and relay hostnames (`grant.example.com`, `relay.example.com`). |
+| **D1-backed WebAuthn** | Optional passkeys for step-up approval; stored and verified by the Worker. |
+
+That architecture buys the properties that matter for a credential broker:
+
+- **Nothing to host or patch.** No origin server, reverse proxy, or database
+  process. Removing per-credential Worker bindings also means adding or rotating
+  a connection is a D1 write, not a deployment.
+- **Credentials stay write-only.** The browser seals a connection body with HPKE
+  to the vault public key before upload. D1 stores ciphertext and public
+  metadata; there is no reveal endpoint.
+- **Identity is delegated to Access.** The Worker verifies Cloudflare's signed
+  JWT itself and fails closed. `/admin` has a second, narrower admin allowlist.
+- **The relay is stateless.** In split mode a proxy-only Worker has no D1,
+  Durable Object, or key binding. In combined mode the two hostnames keep the
+  data plane off the admin origin.
+- **Everything scales at the edge.** Requests, approvals, sessions, and relay
+  calls are ordinary Cloudflare requests with D1/Durable Object coordination.
+
+## CLI and API
+
+Self-description is public and needs no login:
+
+```text
+GET  /                        plain-text guide for curl; HTML for browsers
+GET  /llms.txt                plain-text agent guide
+GET  /v1  and  /v1/guide      structured JSON guide
+GET  /v1/cli.mjs              hosted zero-dependency CLI
+GET  /health                  health + guide/catalog URLs
 ```
 
-Open <http://localhost:8787/admin>. Local development uses
-`wrangler.local.jsonc`, so no production bindings are touched. In development
-and tests only, authentication accepts `DEV_AUTH_EMAIL` (from `.dev.vars`) or
-the `X-Dev-Email` request header instead of a Cloudflare Access JWT. That
-fallback is rejected when `ENVIRONMENT=production`.
+Catalog responses include `authenticated`, `account`, `catalogScope`, `empty`,
+`emptyReason`, and safe `basePath` hints, with `howTo` instructions.
+`POST /v1/requests` requires a valid `va_...` token and only permits items the
+user is permitted to approve; unauthorized and nonexistent items return the
+same `400 unavailable_item` response.
 
-Checks:
+| Agent endpoint | Auth | Purpose |
+|---|---|---|
+| `POST /v1/login` | public | Start a 30-day agent login flow |
+| `GET /v1/login/:id` | `pollToken` | Poll login approval and receive `va_...` |
+| `GET /v1/whoami` | `va_...` | Validate the catalog token and show expiry |
+| `GET /v1/catalog` | `va_...` | List permitted connections and capabilities |
+| `POST /v1/requests` | `va_...` | Request explicit `(connection, capability)` items |
+| `GET /v1/requests/:id` / `GET /v1/requests/:id/ws` | `pollToken` | Long-poll (`?wait=55`) or WebSocket delivery |
+| `POST /v1/revoke` | session token | Revoke a `vs_...` session |
+| `GET /v1/http/:connection/*` | `vs_...` | HTTP relay with injected credential |
+| `POST /v1/sql/:connection/query` | `vs_...` | Postgres query relay |
+
+### Hosted CLI
 
 ```sh
-npm test          # 31 tests: unit, WebAuthn, Access JWT, Worker/D1/DO end-to-end
-npm run typecheck
+curl -fsSL https://grant.example.com/v1/cli.mjs \
+  -o ~/.local/bin/grant && chmod +x ~/.local/bin/grant
 ```
+
+```sh
+grant login
+grant whoami
+grant catalog --service cloudflare
+grant grant cloudflare-read:read --reason "inspect zones" --timeout 300
+grant proxy cloudflare-read /client/v4/zones
+grant sql my-postgres "select now()"
+grant wrangler cloudflare-deploy -- deploy
+grant run cloudflare-read -- env
+grant status
+grant revoke
+```
+
+For non-interactive agent harnesses, create without blocking and run a waiter
+in the background, so the agent resumes automatically when the human approves:
+
+```sh
+grant grant cloudflare-read:read --reason "inspect zones" --no-wait
+grant wait grant --timeout 300
+```
+
+The CLI supports `--no-wait`, `--timeout <10-3600>` (default 300 seconds), and
+`wait [grant|login]`, so an agent can show the human the approval link and
+background a waiter instead of making the human reply "approved".
+
+The CLI stores the 30-day `va_...` token and active session state under
+`~/.config/claimcheck/<vault-host>.json` with mode `0600` and never prints
+tokens in `status`. Prefer environment variables over CLI flags for tokens:
+`GRANT_CATALOG_TOKEN`, `GRANT_SESSION_TOKEN`.
+
+<details>
+<summary>Raw HTTP examples</summary>
+
+```http
+GET https://relay.example.com/v1/http/{connection}/{path...}
+X-Vault-Session: vs_<sessionId>.<secret>
+```
+
+For example, with a GitHub connection whose `basePath` is `/`:
+
+```sh
+curl -sS -H "X-Vault-Session: $TOKEN" \
+  https://relay.example.com/v1/http/github-read/user
+```
+
+See the plain-text guide at `/` or `/llms.txt` for the full sequence, worked
+examples, WebSocket push details, and SQL examples.
+
+</details>
 
 ## Deploying to Cloudflare
 
@@ -285,9 +501,10 @@ curl -sS https://grant.example.com/health
 `/health` should report `"ok":true`, `"keyLoaded":true`, and
 `"accessConfigured":true`. Then open `https://grant.example.com/admin`, sign in
 through Cloudflare Access, add your first connection, grant access in
-**Access**, and optionally enroll a passkey under `/account/passkeys`.
+**People & Access**, and optionally enroll a passkey under `/account/passkeys`.
 
-### Optional split deployment
+<details>
+<summary>Optional split deployment</summary>
 
 For stronger isolation, deploy the same codebase twice:
 
@@ -305,7 +522,10 @@ The proxy deployment has no D1, Durable Object, or key binding. Its code calls
 `env.VAULT.authorize(...)`, a private `WorkerEntrypoint` RPC that is never
 mounted on the vault's public `fetch()` handler.
 
-### Deploying through the relay
+</details>
+
+<details>
+<summary>Deploying through the relay</summary>
 
 `scripts/wrangler-relay.mjs` runs Wrangler through the relay using a vault
 session that grants Cloudflare API access (including static asset uploads):
@@ -315,73 +535,11 @@ VAULT_SESSION="vs_..." \
 VAULT_RELAY_URL="https://relay.example.com" \
 VAULT_CONNECTION="<cloudflare-connection-id>" \
 CLOUDFLARE_ACCOUNT_ID="<account-id>" \
-node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc --upload-source-maps=false --minify
+node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
+  --upload-source-maps=false --minify
 ```
 
-## Agent API
-
-Self-description (public, no login):
-
-```text
-GET  /                        plain-text guide for curl; HTML for browsers
-GET  /llms.txt                plain-text agent guide
-GET  /v1  and  /v1/guide      structured JSON guide
-GET  /v1/cli.mjs              hosted zero-dependency CLI
-GET  /health                  health + guide/catalog URLs
-```
-
-Catalog responses include `authenticated`, `account`, `catalogScope`, `empty`,
-`emptyReason`, and safe `basePath` hints, with `howTo` instructions.
-`POST /v1/requests` requires a valid `va_...` token and only permits items the
-user is permitted to approve; unauthorized and nonexistent items return the
-same `400 unavailable_item` response.
-
-### Hosted CLI
-
-```sh
-curl -fsSL https://grant.example.com/v1/cli.mjs -o ~/.local/bin/grant && chmod +x ~/.local/bin/grant
-grant login
-grant whoami
-grant catalog --service cloudflare
-grant grant cloudflare-read:read --reason "inspect zones" --timeout 300
-grant proxy cloudflare-read /client/v4/zones
-grant sql my-postgres "select now()"
-grant wrangler cloudflare-deploy -- deploy
-grant run cloudflare-read -- env
-grant status
-grant revoke
-
-# Non-interactive agent harness: create without blocking, then run wait in background
-# so the agent resumes automatically as soon as the human clicks Approve:
-grant grant cloudflare-read:read --reason "inspect zones" --no-wait
-grant wait grant --timeout 300
-```
-
-The CLI supports `--no-wait`, `--timeout <10-3600>` (default 300 seconds), and
-`wait [grant|login]`, so an agent can show the human the approval link and
-background a waiter instead of making the human reply “approved”.
-
-The CLI stores the 30-day `va_...` token and active session state under
-`~/.config/claimcheck/<vault-host>.json` with mode `0600` and never prints
-tokens in `status`. Prefer environment variables over CLI flags for tokens:
-`GRANT_CATALOG_TOKEN`, `GRANT_SESSION_TOKEN`.
-
-### Raw HTTP examples
-
-```text
-GET https://relay.example.com/v1/http/{connection}/{path...}
-X-Vault-Session: vs_<sessionId>.<secret>
-```
-
-For example, with a GitHub connection whose `basePath` is `/`:
-
-```sh
-curl -sS -H "X-Vault-Session: $TOKEN" \
-  https://relay.example.com/v1/http/github-read/user
-```
-
-See the plain-text guide at `/` or `/llms.txt` for the full sequence, worked
-examples, WebSocket push details, and SQL examples.
+</details>
 
 ## Configuration reference
 
@@ -398,7 +556,7 @@ examples, WebSocket push details, and SQL examples.
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | Cloudflare Access team domain and application audience tag. Required in production. |
 | `ADMIN_EMAILS` / `ADMIN_SUBS` | Admin allowlist for `/admin`; separate from ACLs. |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` | WebAuthn relying party; derived from `VAULT_PUBLIC_URL` when omitted. |
-| `PENDING_TTL_SECONDS` / `DELIVERY_TTL_SECONDS` / `DEFAULT_TTL_SECONDS` | Request, one-time delivery, and default session TTLs. |
+| `PENDING_TTL_SECONDS` / `DELIVERY_TTL_SECONDS` | Request-approval and one-time-delivery TTLs. |
 | `DEV_AUTH_EMAIL` | Local development only; ignored in production. |
 
 ## Security notes and design deviations
@@ -425,49 +583,77 @@ examples, WebSocket push details, and SQL examples.
 - **Bearer sessions are not proof-of-possession tokens.** Treat `vs_...` tokens
   as secrets, keep TTLs short, and revoke when done.
 
+> [!WARNING]
+> An upstream that echoes request headers can reflect its own injected
+> credential to the caller. Only bind credentials to trusted origins.
+
 Not yet built: Cloudflare Queues-based audit shipping, proof-of-possession
 tokens, and a raw `psql` wire proxy.
 
 See [SECURITY.md](./SECURITY.md) for reporting and security scope.
 
-## Layout
+## Project layout
 
 ```text
-src/index.ts             Worker entrypoint: role/hostname dispatch, VaultRpc, VaultSession
-src/vault/app.ts         Hono control plane: agent API, approvals, admin UI/API
-src/vault/service.ts     catalog, token parsing, single authorization path, SSRF hosts
-src/vault/registry.ts    sealed connection add/rotate/revoke
-src/vault/requests.ts    request creation, polling, revocation, rate limits
-src/vault/agent-tokens.ts 30-day agent login/catalog token issuance
-src/session.ts           Durable Object: approval, one-time delivery, token check, revoke
-src/auth.ts              Cloudflare Access JWT verification + admin allowlist
-src/passkeys.ts          passkey storage/challenges + WebAuthn ceremonies
-src/webauthn/            CBOR/COSE/ES256 verification, WebAuthn config
-src/guide.ts             public agent guide (text, HTML, JSON)
-src/cli.ts               hosted agent CLI
-src/crypto/              HPKE seal/open, keyring, previous-key rotation
-src/shared/              types, validation, SSRF/path/header policy, encoding
-src/proxy.ts             data-plane HTTP gateway + SQL auth/target handling
-src/sql.ts               Postgres query execution for the /v1/sql endpoint
-src/ui/                  server-rendered pages + browser sealing/WebAuthn client
-migrations/              D1 schema migrations
-docs/KEY_MANAGEMENT.md   record-key storage, rotation, rollback, and recovery runbook
-scripts/                 client bundle, key generation, Wrangler-through-relay helper
-test/                    unit, Access JWT, WebAuthn, and Worker/D1/DO integration tests
-wrangler.example.jsonc   deployment template (copy to wrangler.jsonc)
-wrangler.local.jsonc     local dev and tests
+src/
+  index.ts             Worker entrypoint, role/hostname dispatch, VaultRpc, VaultSession
+  env.ts               Worker bindings and environment variables
+  auth.ts              Cloudflare Access JWT verification + admin allowlist
+  db.ts                D1 queries, ACL resolution, audit, rate limits
+  http.ts              response helpers, CSRF, client IP
+  session.ts           Durable Object: approval, one-time delivery, token check, revoke
+  passkeys.ts          passkey storage/challenges + WebAuthn ceremonies
+  proxy.ts             data-plane HTTP gateway + SQL auth/target handling
+  sql.ts               Postgres query execution for the /v1/sql endpoint
+  guide.ts             public agent guide (text, HTML, JSON)
+  cli.ts               hosted agent CLI
+  vault/
+    app.ts             Hono control plane: agent API, approvals, admin UI/API
+    service.ts         catalog, token parsing, authorization, SSRF hosts
+    registry.ts        sealed connection add/rotate/revoke
+    requests.ts        request creation, polling, revocation, rate limits
+    agent-tokens.ts    30-day agent login/catalog token issuance
+    helpers.ts         JSON request body parsing helper
+  webauthn/            CBOR/COSE/ES256 verification and WebAuthn config
+  crypto/              HPKE seal/open, keyring, previous-key rotation
+  shared/              types, validation, SSRF/path/header policy, encoding
+  ui/                  server-rendered pages + browser sealing/WebAuthn client
+migrations/            D1 schema migrations
+docs/KEY_MANAGEMENT.md record-key storage, rotation, rollback, and recovery runbook
+scripts/               client bundle, key generation, Wrangler-through-relay helper
+test/                  unit, Access JWT, WebAuthn, and Worker/D1/DO integration tests
+wrangler.example.jsonc deployment template (copy to wrangler.jsonc)
+wrangler.local.jsonc   local dev and tests
+assets/                Claimcheck icon
 ```
 
-## Contributing
+This tree leaves out generated `public/assets`, dependencies, and deployment
+configs (`wrangler.jsonc`, `wrangler.falkens.jsonc`) that are gitignored.
 
-Issues and pull requests are welcome. Before opening a PR, run:
+To read the code, start with these files in order:
+
+1. `src/index.ts` — how requests are routed by role and hostname.
+2. `src/vault/app.ts` — the vault routes, approvals, and admin API.
+3. `src/session.ts` — the request/session state machine and one-time delivery.
+4. `src/proxy.ts` and `src/vault/service.ts` — how a relay request is
+   authorized and forwarded.
+
+## Development
 
 ```sh
-npm test && npm run typecheck
+npm test                  # unit, WebAuthn, Access JWT, and end-to-end tests
+npm run typecheck         # TypeScript checks
+npm run build:client      # bundle the browser UI into public/assets/app.js
+npm run dev               # local Wrangler dev on http://localhost:8787
 ```
 
-Please do not include real Cloudflare account IDs, zone IDs, Access audience
-tags, emails, keys, or credentials in issues, commits, or test fixtures.
+> [!TIP]
+> Local development uses `wrangler.local.jsonc` and a local D1 database. No
+> production bindings or real credentials are needed.
+
+To add a new connection kind or capability rule, start in
+`src/shared/validation.ts` and `src/vault/registry.ts`; the browser form
+presets live in `src/ui/client.ts`.
 
 ## License
 
