@@ -252,7 +252,8 @@ basePath hint, ask the human admin for the path prefix.
 POSTGRES / SQL CONNECTIONS (HTTP QUERY ENDPOINT)
 -------------------------------------------------
 Some catalog entries have "kind":"postgres". Request and approve them exactly like
-HTTP connections (using capability "read" or "write", TTL, browser approval + passkey).
+HTTP connections (using the postgres connection's single "write" capability, TTL,
+browser approval + passkey).
 Then execute SQL over HTTP instead of calling the HTTP relay path:
 
   curl -sS -X POST ${r}/v1/sql/<CONNECTION_ID>/query \\
@@ -268,8 +269,7 @@ Response (HTTP 200):
   {"results":[{"columns":["now","current_user"],"rows":[...],"rowCount":1,"truncated":false,"command":"SELECT"}]}
 Errors: 400 {"error":"invalid_sql"|"sql_error","message":...}; 403 denied reason;
 502 upstream_unavailable. The DB password never leaves the vault/relay; it is not
-returned to you. A capability whose name contains "read" runs in a read-only
-transaction and every SQL request is logged with metadata only; use a
+returned to you. Every SQL request is logged with metadata only; use a
 least-privilege DB role for the connection. SQL approvals still require human
 approval in the browser (and a passkey if the connection requires one).
 
@@ -462,7 +462,7 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
             },
           ],
         },
-        note: "Use a kind=postgres connection. Capability names containing 'read' run in a read-only transaction. SQL approvals require human approval in the browser; the DB role is the permission boundary.",
+        note: "Use a kind=postgres connection. Postgres connections expose a single write capability. SQL approvals require human approval in the browser; the DB role is the permission boundary.",
       },
     },
     never: [
@@ -616,7 +616,7 @@ curl -sS -X POST ${escapeHtml(u)}/v1/revoke \\
         <h2>Postgres / SQL Connections</h2>
         <span class="badge kind-postgres">postgres</span>
       </div>
-      <p class="muted">Connections with <span class="inline-code">kind: "postgres"</span> use the HTTP SQL endpoint after the same human approval flow (capability <span class="inline-code">read</span> or <span class="inline-code">write</span>):</p>
+      <p class="muted">Connections with <span class="inline-code">kind: "postgres"</span> use the HTTP SQL endpoint after the same human approval flow with the single <span class="inline-code">write</span> capability:</p>
       <pre class="code-block">curl -sS -X POST ${escapeHtml(r)}/v1/sql/&lt;CONNECTION_ID&gt;/query \\
   -H "X-Vault-Session: $TOKEN" \\
   -H 'content-type: application/json' \\
@@ -628,7 +628,7 @@ curl -sS -X POST ${escapeHtml(u)}/v1/revoke \\
 # optional maxRows (default 1000, max 5000)
 
 # Response: {"results":[{"columns":[...],"rows":[...],"rowCount":1,"truncated":false,"command":"SELECT"}]}</pre>
-      <p class="subtle">Capabilities whose name contains <span class="inline-code">read</span> run in a read-only transaction; use a least-privilege DB role. The database password never leaves the vault/relay.</p>
+      <p class="subtle">Postgres connections expose a single <span class="inline-code">write</span> capability; use a least-privilege DB role. The database password never leaves the vault/relay.</p>
     </section>
 
     <section class="card">

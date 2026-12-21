@@ -1,9 +1,14 @@
 import { base64UrlDecode, base64UrlEncode } from "../shared/encoding";
 import type { SecretBinding } from "../env";
-import type { SealedHttpBody, SealedPostgresBody, SealedEnvelope } from "../shared/types";
+import type { SealedHttpBody, SealedEnvelope } from "../shared/types";
 import { recordAad, legacyRecordAad, type RecordAadInput } from "../shared/aad";
 import { createHpkeSuite, EnvelopeError, openWithPrivateKey, parseEnvelope } from "./hpke";
-import { normalizeHttpBody, normalizePostgresBody, ValidationError } from "../shared/validation";
+import {
+  normalizeHttpBody,
+  normalizePostgresBody,
+  ValidationError,
+  type NormalizedPostgresBody,
+} from "../shared/validation";
 
 export interface VaultKeyConfig {
   id: string;
@@ -210,7 +215,7 @@ export async function testDecryptPostgresRecord(input: {
   service: string;
   kind: string;
   blockedHosts: Set<string>;
-}): Promise<{ body: SealedPostgresBody; envelope: SealedEnvelope }> {
+}): Promise<{ body: NormalizedPostgresBody; envelope: SealedEnvelope }> {
   const envelope = parseEnvelope(input.envelope);
   const keys = await loadKeyring(input.env);
   const key = keys.get(envelope.kid);
@@ -232,7 +237,7 @@ export async function testDecryptPostgresRecord(input: {
   } catch {
     throw new EnvelopeError("sealed record is not valid JSON");
   }
-  let body: SealedPostgresBody;
+  let body: NormalizedPostgresBody;
   try {
     body = normalizePostgresBody(parsed, input.blockedHosts);
   } catch (error) {
@@ -253,7 +258,7 @@ export async function decryptPostgresVersion(input: {
   service: string;
   kind: string;
   blockedHosts: Set<string>;
-}): Promise<SealedPostgresBody> {
+}): Promise<NormalizedPostgresBody> {
   const envelope = parseEnvelope(input.envelope);
   const key = input.keys.get(envelope.kid);
   if (!key) throw new EnvelopeError("unknown vault key id");

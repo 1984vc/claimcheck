@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { auditBestEffort, checkRateLimit, effectivePermissions, getActiveVersion, parseCapabilities } from "../db";
+import { auditBestEffort, checkRateLimit, connectionCapabilities, effectivePermissions, getActiveVersion } from "../db";
 import { clientIp, jsonResponse, randomToken, readBoundedText } from "../http";
 import { sha256Base64Url } from "../shared/encoding";
 import { UUID_RE } from "../shared/validation";
@@ -144,7 +144,7 @@ export async function createAccessRequest(request: Request, env: Env, publicBase
       }
       services.add(row.connection.service);
 
-      const caps = parseCapabilities(row.capabilities);
+      const caps = connectionCapabilities(row.connection.kind, row.capabilities);
       const cap = caps[capability];
       if (!cap) {
         return jsonResponse(

@@ -3,6 +3,7 @@ import {
   CONNECTION_ID_RE,
   SESSION_TOKEN_RE,
   normalizeHttpBody,
+  normalizePostgresBody,
   validateOrigin,
 } from "../src/shared/validation";
 import { buildTargetUrl, splitRawRequestUrl, validateRelativePath } from "../src/shared/path";
@@ -120,6 +121,39 @@ describe("connection validation", () => {
     expect(body.basePath).toBe("/repos/");
     expect(body.capabilities.read).toEqual({ methods: ["GET", "HEAD"], risk: "read" });
     expect(body.capabilities.write).toEqual({ methods: ["POST", "DELETE"], risk: "write" });
+  });
+
+  it("gives every Postgres connection one fixed write capability", () => {
+    const base = {
+      v: 1,
+      kind: "postgres",
+      service: "postgres",
+      host: "db.example.com",
+      port: 5432,
+      database: "postgres",
+      user: "app_user",
+      password: "secret",
+      sslMode: "require",
+      maxTtlSeconds: 900,
+      defaultTtlSeconds: 300,
+    };
+    expect(normalizePostgresBody(base, blocked).capabilities).toEqual({
+      write: { methods: ["POST"], risk: "sql" },
+    });
+    // Older sealed records may still carry read/write capabilities; normalize
+    // them to the single write capability so they stay usable.
+    expect(
+      normalizePostgresBody(
+        {
+          ...base,
+          capabilities: {
+            read: { methods: ["POST"], risk: "sql" },
+            write: { methods: ["POST"], risk: "sql" },
+          },
+        },
+        blocked,
+      ).capabilities,
+    ).toEqual({ write: { methods: ["POST"], risk: "sql" } });
   });
 
   it("rejects SSRF hosts, non-HTTPS origins, and IP literals", () => {

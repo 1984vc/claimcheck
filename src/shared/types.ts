@@ -38,7 +38,6 @@ export interface SealedPostgresBody {
   user: string;
   password: string;
   sslMode: PostgresSslMode;
-  capabilities: CapabilityMap;
   maxTtlSeconds: number;
   defaultTtlSeconds: number;
   maxBodyBytes: number;
@@ -176,7 +175,6 @@ export interface SqlPlan {
   user: string;
   password: string;
   sslMode: PostgresSslMode;
-  readOnly: boolean;
   maxBodyBytes: number;
   timeoutMs: number;
 }

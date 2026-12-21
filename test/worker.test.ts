@@ -189,13 +189,9 @@ async function addPostgresConnection(options: {
     host: options.host ?? "db.example.test",
     port: 5432,
     database: "postgres",
-    user: "readonly_role",
+    user: "app_user",
     password: "db-password-secret",
     sslMode: "require",
-    capabilities: {
-      read: { methods: ["POST"], risk: "sql" },
-      write: { methods: ["POST"], risk: "sql" },
-    },
     maxTtlSeconds: 900,
     defaultTtlSeconds: 300,
     maxBodyBytes: 65_536,
@@ -607,9 +603,18 @@ describe("claimcheck end-to-end", () => {
     expect(await sql.text()).toContain("kind_mismatch");
   });
 
-  it("creates a sealed postgres connection and authorizes SQL plans with read-only enforcement", async () => {
+  it("creates a sealed postgres connection with one write capability and authorizes SQL plans", async () => {
     await addPostgresConnection({ id: "prod-db", service: "postgres" });
-    expect((await grant("prod-db", "read")).status).toBe(303);
+    const rotatePage = await appFetch(`${VAULT}/admin/connections/prod-db/rotate`, {
+      headers: { "x-dev-email": ADMIN },
+    });
+    expect(rotatePage.status).toBe(200);
+    const rotateHtml = await rotatePage.text();
+    expect(rotateHtml).not.toContain("read: POST");
+    expect(rotateHtml).not.toContain("write: POST");
+    expect(rotateHtml).toContain("Postgres connections always expose a single");
+    expect((await grant("prod-db", "read")).status).toBe(400);
+    expect((await grant("prod-db", "write")).status).toBe(303);
     const { token: vaToken } = await agentLogin(ADMIN);
     const catalog = await appFetch(`${VAULT}/v1/catalog?service=postgres`, {
       headers: { authorization: `Bearer ${vaToken}` },
@@ -619,11 +624,18 @@ describe("claimcheck end-to-end", () => {
     expect(catalogText).toContain("prod-db");
     expect(catalogText).not.toContain("db-password-secret");
     expect(JSON.parse(catalogText)).toMatchObject({
-      connections: [{ id: "prod-db", kind: "postgres", capabilities: { read: { risk: "sql" } } }],
+      connections: [
+        {
+          id: "prod-db",
+          kind: "postgres",
+          capabilities: { write: { methods: ["POST"], risk: "sql" } },
+        },
+      ],
     });
+    expect(JSON.parse(catalogText).connections[0].capabilities.read).toBeUndefined();
 
-    const created = await createRequest([{ connection: "prod-db", capability: "read" }]);
-    const { response: approved } = await approve(created.requestId, created.code, ["prod-db:read"]);
+    const created = await createRequest([{ connection: "prod-db", capability: "write" }]);
+    const { response: approved } = await approve(created.requestId, created.code, ["prod-db:write"]);
     expect(approved.status, await approved.text()).toBe(200);
     const token = await exchangeToken(created.requestId, created.pollToken);
 
@@ -643,10 +655,10 @@ describe("claimcheck end-to-end", () => {
         host: "db.example.test",
         port: 5432,
         database: "postgres",
-        user: "readonly_role",
-        readOnly: true,
+        user: "app_user",
       },
     });
+    if (plan.allow) expect(plan.plan).not.toHaveProperty("readOnly");
 
     // Missing session gets rejected by the SQL endpoint.
     const noSession = await appFetch(`${PROXY}/v1/sql/prod-db/query`, {

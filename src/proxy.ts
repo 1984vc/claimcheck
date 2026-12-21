@@ -298,7 +298,6 @@ async function handleSqlRequest(request: Request, env: Env): Promise<Response> {
         host: plan.host,
         port: plan.port,
         sslMode: plan.sslMode,
-        readOnly: plan.readOnly,
         error: error.message,
       });
       return jsonResponse({ error: "upstream_unavailable" }, 502, SECURITY_RESPONSE_HEADERS);

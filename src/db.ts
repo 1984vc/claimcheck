@@ -1,4 +1,5 @@
 import type { Identity, Risk } from "./shared/types";
+import { postgresCapabilities } from "./shared/validation";
 
 export function nowMs(): number {
   return Date.now();
@@ -259,4 +260,10 @@ export function parseCapabilities(raw: string): Record<string, CapabilityMeta> {
   } catch {
     return {};
   }
+}
+
+/** Postgres connections always expose exactly one fixed `write` capability. */
+export function connectionCapabilities(kind: string, raw: string): Record<string, CapabilityMeta> {
+  if (kind === "postgres") return postgresCapabilities();
+  return parseCapabilities(raw);
 }

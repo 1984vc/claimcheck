@@ -171,34 +171,8 @@ export interface NormalizedPostgresBody extends SealedPostgresBody {
   capabilities: CapabilityMap;
 }
 
-function normalizeSqlCapabilities(raw: unknown): CapabilityMap {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new ValidationError("capabilities must be an object");
-  }
-  const entries = Object.entries(raw as Record<string, unknown>);
-  if (entries.length === 0 || entries.length > 12) {
-    throw new ValidationError("a SQL connection needs between 1 and 12 capabilities");
-  }
-  const out: CapabilityMap = {};
-  for (const [rawName, rawCap] of entries) {
-    const name = rawName.trim().toLowerCase();
-    if (!CAPABILITY_RE.test(name)) throw new ValidationError(`invalid capability name: ${rawName}`);
-    if (Object.prototype.hasOwnProperty.call(out, name)) throw new ValidationError(`duplicate capability: ${name}`);
-    if (!rawCap || typeof rawCap !== "object" || Array.isArray(rawCap)) {
-      throw new ValidationError(`capability ${name} must be an object with methods`);
-    }
-    const methodsRaw = (rawCap as Record<string, unknown>).methods;
-    if (!Array.isArray(methodsRaw) || methodsRaw.length === 0) {
-      throw new ValidationError(`capability ${name} must allow the POST method`);
-    }
-    const methods = normalizeMethods(methodsRaw);
-    if (methods.length !== 1 || methods[0] !== "POST") {
-      throw new ValidationError(`SQL capability ${name} must use method POST`);
-    }
-    // SQL capabilities are always high-risk: SQL can read or modify arbitrary data.
-    out[name] = { methods: ["POST"], risk: "sql" };
-  }
-  return out;
+export function postgresCapabilities(): CapabilityMap {
+  return { write: { methods: ["POST"], risk: "sql" } };
 }
 
 export function normalizePostgresBody(raw: unknown, blockedHosts: Set<string>): NormalizedPostgresBody {
@@ -245,7 +219,7 @@ export function normalizePostgresBody(raw: unknown, blockedHosts: Set<string>): 
   }
   const sslMode = sslModeRaw as PostgresSslMode;
 
-  const capabilities = normalizeSqlCapabilities(input.capabilities);
+  const capabilities = postgresCapabilities();
 
   const maxTtlSeconds = Number(input.maxTtlSeconds);
   if (!Number.isInteger(maxTtlSeconds) || maxTtlSeconds < 60 || maxTtlSeconds > 3600) {

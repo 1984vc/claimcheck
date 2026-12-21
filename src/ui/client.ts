@@ -85,7 +85,6 @@ async function submitConnectionForm(form: HTMLFormElement): Promise<void> {
         user,
         password,
         sslMode: value("pgSslMode") || "verify-full",
-        capabilities: parseCapabilities(value("capabilities")),
         maxTtlSeconds: Number(value("maxTtlSeconds") || "900"),
         defaultTtlSeconds: Number(value("defaultTtlSeconds") || "300"),
         maxBodyBytes: Number(value("maxBodyBytes") || "5242880"),
@@ -239,19 +238,12 @@ if (form) {
   schemeInput?.addEventListener("input", updateAuthPreview);
   updateAuthPreview();
 
-  const httpDefault = "read: GET, HEAD, OPTIONS\nwrite: GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE";
-  const postgresDefault = "read: POST\nwrite: POST";
   const applyKind = (kind: string): void => {
     for (const field of form.querySelectorAll<HTMLElement>("[data-kind-field]")) {
       field.hidden = field.dataset.kindField !== kind;
     }
     if (capabilitiesInput) {
-      const current = capabilitiesInput.value.trim();
-      if (kind === "postgres" && current === httpDefault.trim()) {
-        capabilitiesInput.value = postgresDefault;
-      } else if (kind === "http" && current === postgresDefault) {
-        capabilitiesInput.value = httpDefault;
-      }
+      capabilitiesInput.disabled = kind === "postgres";
     }
   };
 

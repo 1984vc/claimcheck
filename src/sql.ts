@@ -109,11 +109,7 @@ export function parseSqlRequest(rawBody: string): ParsedSqlRequest {
   return { queries: rawQueries, maxRows: maxRowsRaw };
 }
 
-function queryResults(
-  raw: QueryResult | QueryResult[],
-  maxRows: number,
-  readOnly: boolean,
-): SqlResultRow[] {
+function queryResults(raw: QueryResult | QueryResult[], maxRows: number): SqlResultRow[] {
   const results = Array.isArray(raw) ? raw : [raw];
   return results.map((result) => {
     const rows = (result.rows ?? []) as Record<string, unknown>[];
@@ -128,29 +124,9 @@ function queryResults(
   });
 }
 
-async function runOne(
-  client: Client,
-  query: SqlQuery,
-  maxRows: number,
-  readOnly: boolean,
-): Promise<SqlResultRow[]> {
-  if (readOnly) {
-    await client.query("BEGIN TRANSACTION READ ONLY");
-    try {
-      // queryMode: extended guarantees a single prepared statement, so a
-      // read-only request cannot inject COMMIT/SET as a second statement.
-      const result = await client.query({
-        text: query.sql,
-        values: query.params,
-        queryMode: "extended",
-      } as unknown as Parameters<Client["query"]>[0]);
-      return queryResults(result as QueryResult, maxRows, readOnly);
-    } finally {
-      await client.query("ROLLBACK").catch(() => {});
-    }
-  }
+async function runOne(client: Client, query: SqlQuery, maxRows: number): Promise<SqlResultRow[]> {
   const result = await client.query(query.sql, query.params.length > 0 ? query.params : undefined);
-  return queryResults(result as QueryResult | QueryResult[], maxRows, readOnly);
+  return queryResults(result as QueryResult | QueryResult[], maxRows);
 }
 
 export async function executeSqlQueries(
@@ -172,7 +148,6 @@ export async function executeSqlQueries(
     statement_timeout: plan.timeoutMs,
     query_timeout: plan.timeoutMs,
     application_name: "claimcheck-sql-relay",
-    ...(plan.readOnly ? { options: "-c default_transaction_read_only=on" } : {}),
   } as ConstructorParameters<typeof Client>[0]);
 
   let connected = false;
@@ -188,7 +163,7 @@ export async function executeSqlQueries(
     const results: SqlResultRow[] = [];
     for (const query of parsed.queries) {
       try {
-        results.push(...(await runOne(client, query, parsed.maxRows, plan.readOnly)));
+        results.push(...(await runOne(client, query, parsed.maxRows)));
       } catch (error) {
         if (error instanceof SqlRequestError) throw error;
         const pgError = error as { code?: string; message?: string };

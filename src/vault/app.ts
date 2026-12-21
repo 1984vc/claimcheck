@@ -7,11 +7,11 @@ import {
   auditOrThrow,
   auditStatement,
   checkRateLimit,
+  connectionCapabilities,
   effectivePermissions,
   ensureUser,
   getActiveVersion,
   isKillSwitchOn,
-  parseCapabilities,
 } from "../db";
 import {
   CsrfError,
@@ -765,7 +765,7 @@ export function createVaultApp(): Hono<AppEnv> {
       for (const item of selectedItems) {
         const active = await getActiveVersion(c.env.DB, item.connectionId);
         if (!active) return errorPage(c, 409, "Unavailable", "A selected connection is no longer active.");
-        const caps = parseCapabilities(active.capabilities);
+        const caps = connectionCapabilities(active.connection.kind, active.capabilities);
         if (!caps[item.capability]) return errorPage(c, 409, "Unavailable", "A selected capability is no longer available.");
         activeVersions.set(item.key, active);
       }
@@ -1671,11 +1671,11 @@ export function createVaultApp(): Hono<AppEnv> {
       subject_label: string | null;
     }>();
     const connectionsResult = await db.prepare(
-      `SELECT c.id, c.name, v.capabilities
+      `SELECT c.id, c.name, c.kind, v.capabilities
        FROM connections c JOIN connection_versions v ON v.connection_id = c.id AND v.version = c.current_version
        WHERE c.status = 'active' AND v.status = 'active'
        ORDER BY c.name COLLATE NOCASE`,
-    ).all<{ id: string; name: string; capabilities: string }>();
+    ).all<{ id: string; name: string; kind: string; capabilities: string }>();
     const passkeyCounts = await passkeyCountsByUser(db);
 
     const groups = (groupsResult.results ?? []).map((group) => ({
@@ -1714,7 +1714,7 @@ export function createVaultApp(): Hono<AppEnv> {
         connections: (connectionsResult.results ?? []).map((row) => ({
           id: row.id,
           name: row.name,
-          capabilities: parseCapabilities(row.capabilities),
+          capabilities: connectionCapabilities(row.kind, row.capabilities),
         })),
       }),
       setCookie,
@@ -1851,7 +1851,7 @@ export function createVaultApp(): Hono<AppEnv> {
       if (!subjectRow) return errorPage(c, 404, "Not found", "The selected subject does not exist.");
       const active = await getActiveVersion(c.env.DB, connectionId);
       if (!active) return errorPage(c, 404, "Not found", "The selected connection is not active.");
-      if (!parseCapabilities(active.capabilities)[capability]) {
+      if (!connectionCapabilities(active.connection.kind, active.capabilities)[capability]) {
         return errorPage(c, 400, "Bad request", "That capability does not exist on the current connection version.");
       }
       const existingPermission = await c.env.DB.prepare(

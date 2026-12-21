@@ -276,11 +276,11 @@ The body also accepts `statements` (up to 20 statements) and optional `maxRows`
 (default 1000, max 5000). The response is
 `{"results":[{"columns":[...],"rows":[...],"rowCount":...,"truncated":...,"command":"..."}]}`.
 SQL connections are sealed in the same write-only registry with host, port,
-database, user, password, TLS mode (`verify-full` default), capabilities, TTL
-limits, and `requirePasskey`. SQL capabilities are always treated as `sql` risk
-and require human browser approval. Capability names containing `read` run in a
-read-only transaction; use a least-privilege database role as the real SQL
-permission boundary.
+database, user, password, TLS mode (`verify-full` default), TTL limits, and
+`requirePasskey`. Every Postgres connection exposes a single `write` capability
+(`POST` / `sql` risk) and requires human browser approval. There is no
+read-only SQL mode; use a least-privilege database role as the permission
+boundary.
 
 ### Roles and host separation
 

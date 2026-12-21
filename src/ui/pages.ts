@@ -537,7 +537,7 @@ export function connectionFormPage(
             <label class="field">Host <input name="pgHost" placeholder="db.example.com"></label>
             <label class="field">Port <input name="pgPort" type="number" min="1" max="65535" value="5432"></label>
             <label class="field">Database <input name="pgDatabase" placeholder="postgres"></label>
-            <label class="field">User <input name="pgUser" autocomplete="off" placeholder="readonly_role"></label>
+            <label class="field">User <input name="pgUser" autocomplete="off" placeholder="app_user"></label>
             <label class="field">Password <input name="pgPassword" type="password" autocomplete="new-password" spellcheck="false"></label>
             <label class="field">TLS mode
               <select name="pgSslMode">
@@ -555,7 +555,7 @@ export function connectionFormPage(
         </label>
 
         <details class="advanced-box">
-          <summary>Advanced options (ID, base path, auth header, TTL, capabilities)</summary>
+          <summary>Advanced options</summary>
           <div class="advanced-body">
             <div class="field-grid">
               ${
@@ -580,18 +580,15 @@ export function connectionFormPage(
               <label class="field">Max TTL (seconds) <input name="maxTtlSeconds" type="number" min="60" max="3600" value="900" required></label>
               <label class="field">Max body size (bytes) <input name="maxBodyBytes" type="number" min="0" max="10485760" value="5242880"></label>
             </div>
-            <label class="field">Capabilities (<span class="inline-code">name: METHOD, METHOD</span>)
-              <textarea name="capabilities" id="connection-capabilities" rows="3" required>${
-                isPostgres
-                  ? "read: POST\nwrite: POST"
-                  : "read: GET, HEAD, OPTIONS\nwrite: GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE"
-              }</textarea>
+            <label class="field" data-kind-field="http"${isHttp ? "" : " hidden"}>Capabilities (<span class="inline-code">name: METHOD, METHOD</span>)
+              <textarea name="capabilities" id="connection-capabilities" rows="3" required>read: GET, HEAD, OPTIONS
+write: GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE</textarea>
             </label>
             <label class="field" data-kind-field="http"${isHttp ? "" : " hidden"}>Forwardable request headers (comma separated)
               <input name="allowedRequestHeaders" value="Accept, Content-Type, If-Match, If-None-Match, User-Agent">
             </label>
             <p class="subtle" data-kind-field="http"${isHttp ? "" : " hidden"}>The <span class="mono">read</span> capability only allows GET, HEAD, and OPTIONS; anything else is treated as write risk.</p>
-            <p class="subtle" data-kind-field="postgres"${isPostgres ? "" : " hidden"}>Any capability whose name contains <span class="mono">read</span> runs in a read-only transaction; use a least-privilege DB role.</p>
+            <p class="subtle" data-kind-field="postgres"${isPostgres ? "" : " hidden"}>Postgres connections always expose a single <span class="mono">write</span> capability. Use a least-privilege DB role.</p>
           </div>
         </details>
 

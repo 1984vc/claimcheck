@@ -5,7 +5,7 @@ import type {
   CatalogHttpConnection,
   Grant,
   Risk,
-  SealedConnectionBody,
+  SealedHttpBody,
 } from "../shared/types";
 import {
   constantTimeEqualStrings,
@@ -26,17 +26,18 @@ import {
   injectionHeaderValue,
 } from "../shared/validation";
 import {
+  connectionCapabilities,
   effectivePermissions,
   getActiveVersion,
   getUserStatus,
   isKillSwitchOn,
   listActiveConnections,
-  parseCapabilities,
   type CapabilityMeta,
   type ConnectionRow,
   type VersionRow,
 } from "../db";
 import { loadKeyring, decryptHttpVersion, decryptPostgresVersion } from "../crypto/keyring";
+import type { NormalizedPostgresBody } from "../shared/validation";
 import { sanitizeErrorMessage } from "../shared/headers";
 
 export function blockedHosts(env: Pick<Env, "BLOCKED_UPSTREAM_HOSTS" | "VAULT_PUBLIC_HOST" | "PROXY_PUBLIC_HOST" | "VAULT_PUBLIC_URL" | "PROXY_PUBLIC_URL" | "ACCESS_TEAM_DOMAIN">): Set<string> {
@@ -74,7 +75,7 @@ export function catalogEntry(row: ConnectionRow & VersionRow): CatalogHttpConnec
     service: row.service,
     kind: row.kind as "http" | "postgres",
     version: row.version,
-    capabilities: parseCapabilities(row.capabilities) as Record<string, CapabilityMeta>,
+    capabilities: connectionCapabilities(row.kind, row.capabilities) as Record<string, CapabilityMeta>,
     maxTtlSeconds: row.max_ttl_seconds,
     defaultTtlSeconds: row.default_ttl_seconds,
     requirePasskey: Boolean(row.require_passkey),
@@ -242,7 +243,7 @@ export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise
     }
 
     const keys = await loadKeyring(env);
-    let sealed: SealedConnectionBody;
+    let sealed: SealedHttpBody | NormalizedPostgresBody;
     try {
       if (versionRow.c_kind === "postgres") {
         sealed = await decryptPostgresVersion({
@@ -278,7 +279,7 @@ export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise
 
     // The sealed body is authoritative for limits and rules, but its public
     // identity must exactly match the D1 row the grant was approved against.
-    const metadataCaps = parseCapabilities(versionRow.capabilities);
+    const metadataCaps = connectionCapabilities(versionRow.c_kind, versionRow.capabilities);
     if (
       !capabilitiesEqual(metadataCaps, sealed.capabilities) ||
       Boolean(versionRow.require_passkey) !== sealed.requirePasskey ||
@@ -305,7 +306,6 @@ export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise
           user: sealed.user,
           password: sealed.password,
           sslMode: sealed.sslMode,
-          readOnly: grant.capability.toLowerCase().includes("read"),
           maxBodyBytes: sealed.maxBodyBytes,
           timeoutMs: sealed.timeoutMs,
         },
