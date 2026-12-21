@@ -16,6 +16,7 @@ import {
 import {
   CsrfError,
   clientIp,
+  constantTimeEqualStrings,
   ensureCsrf,
   htmlResponse,
   jsonResponse,
@@ -25,7 +26,7 @@ import {
 import { CONNECTION_ID_RE, UUID_RE } from "../shared/validation";
 import { parseJsonSafe } from "./helpers";
 import { currentPublicKey, loadKeyring } from "../crypto/keyring";
-import { catalogEntry, catalogForEnv } from "./service";
+import { authorizeRequest, catalogEntry, catalogForEnv } from "./service";
 import {
   createAccessRequest,
   pollAccessRequest,
@@ -612,6 +613,30 @@ export function createVaultApp(): Hono<AppEnv> {
 
   app.post("/v1/revoke", async (c) => {
     return revokeSessionWithToken(c.req.raw, c.env);
+  });
+
+  // Standalone relays (for example a Node service on Fly.io) call this endpoint
+  // to obtain a single-use execution plan. The shared relay token keeps the
+  // credential-bearing response off the public agent API.
+  app.post("/v1/relay/authorize", async (c) => {
+    const expected = c.env.VAULT_RELAY_TOKEN?.trim() ?? "";
+    if (!expected) return jsonResponse({ error: "relay_token_not_configured" }, 503);
+    const presented = c.req.header("x-vault-relay-token")?.trim() ?? "";
+    if (!presented || !constantTimeEqualStrings(presented, expected)) {
+      return jsonResponse({ error: "unauthorized" }, 401);
+    }
+    const parsed = await parseJsonSafe(c.req.raw, 16_384);
+    if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+    const input = parsed.value;
+    const result = await authorizeRequest(c.env, {
+      sessionToken: typeof input.sessionToken === "string" ? input.sessionToken : "",
+      connection: typeof input.connection === "string" ? input.connection : "",
+      method: typeof input.method === "string" ? input.method : "",
+      rawPath: typeof input.rawPath === "string" ? input.rawPath : "",
+      rawQuery: typeof input.rawQuery === "string" ? input.rawQuery : "",
+      mode: input.mode === "sql" ? "sql" : "http",
+    });
+    return jsonResponse(result);
   });
 
   // ── Human: approvals ─────────────────────────────────────────────────────

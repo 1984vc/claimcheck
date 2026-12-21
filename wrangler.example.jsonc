@@ -34,8 +34,9 @@
     { "tag": "v1", "new_sqlite_classes": ["VaultSession"] }
   ],
   // VAULT_KEY_CURRENT (and optional VAULT_KEY_PREVIOUS during rotation) are
-  // encrypted Worker secrets set with `wrangler secret put`. A Secrets Store
-  // binding also works instead of a Worker secret:
+  // encrypted Worker secrets set with `wrangler secret put`. Set
+  // VAULT_RELAY_TOKEN the same way to enable /v1/relay/authorize for standalone
+  // relays. A Secrets Store binding also works instead of a Worker secret:
   // "secrets_store_secrets": [
   //   { "binding": "VAULT_KEY_PREVIOUS", "store_id": "<store-id>", "secret_name": "VAULT_KEY_CURRENT" }
   // ],

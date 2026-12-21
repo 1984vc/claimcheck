@@ -27,6 +27,8 @@ export interface Env {
   VAULT_PUBLIC_HOST?: string;
   PROXY_PUBLIC_HOST?: string;
   BLOCKED_UPSTREAM_HOSTS?: string;
+  /** Shared secret used by standalone relays to call /v1/relay/authorize. */
+  VAULT_RELAY_TOKEN?: string;
 
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;

@@ -108,8 +108,9 @@ and tests use plain bindings from `.dev.vars` / `vitest.config.ts`, never a
 production key.
 
 The key is bound only to a `vault` or `combined` Worker. A proxy-only Worker
-(`VAULT_ROLE=proxy`) has no key binding, D1, or Durable Object; it receives one
-short-lived execution plan at a time from the vault over private RPC.
+(`VAULT_ROLE=proxy`) or standalone Node relay has no key binding, D1, or Durable
+Object; it receives one short-lived execution plan at a time from the vault over
+private RPC or the authenticated `POST /v1/relay/authorize` endpoint.
 
 ## Secret handling
 

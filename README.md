@@ -40,9 +40,9 @@ credential; the agent never sees the raw secret.
 
 It is a replacement for a self-hosted agent vault (inspired by Infisical Agent
 Vault) built on Cloudflare Workers, D1, Durable Objects, and Cloudflare Access.
-There is no server, container, database process, or custom login service to
-operate: the whole product is one Worker codebase plus its Cloudflare bindings
-and one encryption key.
+The vault, UI, approvals, and sealed credentials live on Cloudflare; the
+stateless relay can run as a Worker or as a standalone Node service, for example
+on Fly.io.
 
 <details>
 <summary>Contents</summary>
@@ -141,7 +141,7 @@ flowchart LR
   Human["Human"] -->|"Cloudflare Access"| Vault
   Vault --> D1[("D1<br/>connections, ACLs, tokens, audit")]
   Vault --> Sessions[("VaultSession DO<br/>requests, grants, one-time tokens")]
-  Agent -->|"vs_... session token"| Relay["Relay Worker<br/>/v1/http, /v1/sql"]
+  Agent -->|"vs_... session token"| Relay["Relay Worker or Node<br/>/v1/http, /v1/sql"]
   Relay -->|"authorize"| Vault
   Relay -->|"injected credential"| Upstream["Upstream API or Postgres"]
 ```
@@ -149,10 +149,10 @@ flowchart LR
 - **Vault Worker.** Serves the admin UI, approval pages, account pages, and agent
   API. It verifies Cloudflare Access JWTs and coordinates requests through
   Durable Objects.
-- **Relay Worker.** Handles `/v1/http/*` and `/v1/sql/*`. It forwards an HTTP
-  request or runs a Postgres query only after the vault returns an allow plan,
-  then injects the sealed upstream credential. In split mode it has no D1,
-  Durable Object, or key binding.
+- **Relay.** Handles `/v1/http/*` and `/v1/sql/*`. It forwards an HTTP request or
+  runs a Postgres query only after the vault returns an allow plan, then injects
+  the sealed upstream credential. In split mode it exposes no admin surface and
+  has no D1, Durable Object, or key binding.
 - **D1.** Stores the sealed connection registry, public metadata, users, ACLs,
   groups, audit events, agent tokens, and rate limits.
 - **Durable Object.** `VaultSession` owns each request's approval state,
@@ -294,6 +294,19 @@ boundary.
   only. Owns D1, Durable Objects, and the record key.
 - **`proxy`**: data plane only, calling the vault over a private service
   binding. A proxy-only deployment needs no D1, Durable Object, or key binding.
+- **Standalone Node relay**: the same data-plane code in `src/relay/server.ts`,
+  running in a container or VM. It calls the vault's HTTP relay endpoint
+  (`POST /v1/relay/authorize`) with the shared `VAULT_RELAY_TOKEN`. It has no
+  Cloudflare bindings and no decryption key.
+
+Cloudflare Workers cannot complete TLS to a Postgres server whose certificate
+chains to a private CA, such as Supabase's `Supabase Intermediate 2021 CA`:
+the Workers runtime always validates against public roots and ignores
+`pg`'s `rejectUnauthorized` setting. For those databases, run the standalone
+Node relay (for example on Fly.io). Node's `pg` supports `sslMode: "require"`
+with encryption and without certificate verification, and `verify-full` once
+the CA is installed in the Node trust store. On the Worker relay, use only
+Postgres servers with a publicly trusted certificate.
 
 ## Why Cloudflare-native
 
@@ -311,9 +324,10 @@ Everything in Claimcheck maps to a Cloudflare primitive:
 
 That architecture buys the properties that matter for a credential broker:
 
-- **Nothing to host or patch.** No origin server, reverse proxy, or database
-  process. Removing per-credential Worker bindings also means adding or rotating
-  a connection is a D1 write, not a deployment.
+- **No database server or custom login service.** The vault is serverless on
+  Cloudflare; adding or rotating a connection is a D1 write, not a relay
+  deployment. The stateless relay can run at the edge on Workers or in a
+  container when you need a different network/TLS stack.
 - **Credentials stay write-only.** The browser seals a connection body with HPKE
   to the vault public key before upload. D1 stores ciphertext and public
   metadata; there is no reveal endpoint.
@@ -524,6 +538,40 @@ mounted on the vault's public `fetch()` handler.
 
 </details>
 
+### Standalone relay on Node / Fly.io
+
+The same data plane is also packaged as a standalone Node service. The vault
+keeps the record key, D1, Durable Objects, approvals, and admin UI; the relay
+holds only the short-lived execution-plan request path.
+
+1. Create a shared secret and store it on the vault as `VAULT_RELAY_TOKEN`
+   (`wrangler secret put`). The public `/v1/*` Access bypass covers
+   `/v1/relay/authorize`; that endpoint requires this token.
+2. Run the relay with:
+
+```sh
+VAULT_URL="https://grant.example.com" \
+VAULT_RELAY_TOKEN="<same-secret>" \
+npm run build:relay && npm run relay:start
+```
+
+`PORT` defaults to `8080`, `HOST` to `0.0.0.0`. The relay calls
+`POST ${VAULT_URL}/v1/relay/authorize` and returns only the execution plan for
+one request; it never reads D1 or the record key.
+
+The repository includes a multi-stage `Dockerfile` and `fly.toml`. On Fly.io:
+
+```sh
+fly secrets set -a claimcheck-relay VAULT_URL="https://grant.example.com" \
+  VAULT_RELAY_TOKEN="<same-secret>"
+fly deploy -a claimcheck-relay
+```
+
+Set `/health` as the health check if desired; it reports `role: "proxy"`.
+Point the relay hostname at the Fly app, or keep Cloudflare's relay Worker for
+HTTP-only deployments and use Fly for Postgres workloads that need Node's TLS
+stack.
+
 <details>
 <summary>Deploying through the relay</summary>
 
@@ -553,6 +601,8 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `VAULT_PUBLIC_URL` / `VAULT_PUBLIC_HOST` | Public vault origin and host. |
 | `PROXY_PUBLIC_URL` / `PROXY_PUBLIC_HOST` | Public relay origin and host. |
 | `BLOCKED_UPSTREAM_HOSTS` | Additional upstream hosts refused by SSRF checks. |
+| `VAULT_RELAY_TOKEN` | Shared secret for standalone relays (`/v1/relay/authorize` on the vault and `VAULT_RELAY_TOKEN` on the relay). |
+| `VAULT_URL` / `PORT` / `HOST` | Standalone relay settings for the vault origin and listen address. |
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | Cloudflare Access team domain and application audience tag. Required in production. |
 | `ADMIN_EMAILS` / `ADMIN_SUBS` | Admin allowlist for `/admin`; separate from ACLs. |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` | WebAuthn relying party; derived from `VAULT_PUBLIC_URL` when omitted. |
@@ -605,6 +655,7 @@ src/
   passkeys.ts          passkey storage/challenges + WebAuthn ceremonies
   proxy.ts             data-plane HTTP gateway + SQL auth/target handling
   sql.ts               Postgres query execution for the /v1/sql endpoint
+  relay/               standalone Node relay server + HTTP vault client
   guide.ts             public agent guide (text, HTML, JSON)
   cli.ts               hosted agent CLI
   vault/
@@ -620,8 +671,9 @@ src/
   ui/                  server-rendered pages + browser sealing/WebAuthn client
 migrations/            D1 schema migrations
 docs/KEY_MANAGEMENT.md record-key storage, rotation, rollback, and recovery runbook
-scripts/               client bundle, key generation, Wrangler-through-relay helper
+scripts/               client/relay bundles, key generation, Wrangler-through-relay helper
 test/                  unit, Access JWT, WebAuthn, and Worker/D1/DO integration tests
+Dockerfile / fly.toml  standalone relay image and Fly.io config
 wrangler.example.jsonc deployment template (copy to wrangler.jsonc)
 wrangler.local.jsonc   local dev and tests
 assets/                Claimcheck icon

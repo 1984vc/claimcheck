@@ -14,3 +14,6 @@ PROXY_PUBLIC_HOST=proxy.localhost
 # locally. Rotation/runbook: docs/KEY_MANAGEMENT.md
 VAULT_KEY_CURRENT=
 VAULT_KEY_PREVIOUS=
+# Optional: enables POST /v1/relay/authorize for standalone relays such as the
+# Node relay in src/relay. Set the same value on the relay.
+VAULT_RELAY_TOKEN=

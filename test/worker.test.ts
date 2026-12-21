@@ -603,6 +603,52 @@ describe("claimcheck end-to-end", () => {
     expect(await sql.text()).toContain("kind_mismatch");
   });
 
+  it("serves execution plans over the authenticated relay HTTP endpoint", async () => {
+    await addConnection({ id: "github-read", secret: "ghp_initial_secret" });
+    expect((await grant("github-read", "read")).status).toBe(303);
+    const created = await createRequest([{ connection: "github-read", capability: "read" }]);
+    const { response: approved } = await approve(created.requestId, created.code, ["github-read:read"]);
+    expect(approved.status, await approved.text()).toBe(200);
+    const token = await exchangeToken(created.requestId, created.pollToken);
+
+    const payload = {
+      sessionToken: token,
+      connection: "github-read",
+      method: "GET",
+      rawPath: "/repos/acme/site",
+      rawQuery: "?state=open",
+    };
+    const post = (headers: Record<string, string>, body: unknown = payload) =>
+      appFetch(`${VAULT}/v1/relay/authorize`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+
+    expect((await post({})).status).toBe(401);
+    expect((await post({ "x-vault-relay-token": "wrong-token" })).status).toBe(401);
+
+    const allowed = await post({ "x-vault-relay-token": "test-relay-token" });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({
+      allow: true,
+      plan: {
+        kind: "http",
+        connectionId: "github-read",
+        method: "GET",
+        url: "https://api.example.test/repos/acme/site?state=open",
+        headers: { Authorization: "Bearer ghp_initial_secret" },
+      },
+    });
+
+    const denied = await post(
+      { "x-vault-relay-token": "test-relay-token" },
+      { ...payload, rawPath: "/repos/../admin" },
+    );
+    expect(denied.status).toBe(200);
+    expect(await denied.json()).toEqual({ allow: false, reason: "invalid_path" });
+  });
+
   it("creates a sealed postgres connection with one write capability and authorizes SQL plans", async () => {
     await addPostgresConnection({ id: "prod-db", service: "postgres" });
     const rotatePage = await appFetch(`${VAULT}/admin/connections/prod-db/rotate`, {

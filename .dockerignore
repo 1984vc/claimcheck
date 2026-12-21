@@ -1,0 +1,13 @@
+.git
+.gitignore
+.wrangler
+.dev.vars
+.dev.vars.*
+node_modules
+dist
+coverage
+public/assets/app.js
+wrangler*.jsonc
+wrangler*.jsonc.example
+*.log
+.DS_Store

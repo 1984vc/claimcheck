@@ -22,6 +22,7 @@ export default defineConfig({
           VAULT_ROLE: "combined",
           DEV_AUTH_EMAIL: "admin@example.com",
           ADMIN_EMAILS: "admin@example.com",
+          VAULT_RELAY_TOKEN: "test-relay-token",
           VAULT_PUBLIC_URL: "https://grant.example.com",
           PROXY_PUBLIC_URL: "https://relay.example.com",
           VAULT_PUBLIC_HOST: "grant.example.com",
