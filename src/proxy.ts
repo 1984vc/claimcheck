@@ -295,6 +295,11 @@ async function handleSqlRequest(request: Request, env: Env): Promise<Response> {
       console.log("[sql] upstream_unavailable", {
         connection: target.connection,
         durationMs: Date.now() - started,
+        host: plan.host,
+        port: plan.port,
+        sslMode: plan.sslMode,
+        readOnly: plan.readOnly,
+        error: error.message,
       });
       return jsonResponse({ error: "upstream_unavailable" }, 502, SECURITY_RESPONSE_HEADERS);
     }
