@@ -1,6 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { Env } from "../env";
-import type { Identity, PublicSessionState, RequestItem } from "../shared/types";
+import type { Identity, PublicSessionState, RelayInfo, RequestItem } from "../shared/types";
 import { authenticate, isAccessConfigured, isAdmin, isFreshIdentity } from "../auth";
 import {
   auditBestEffort,
@@ -41,9 +41,16 @@ import {
 import {
   RelayError,
   createRelay,
+  getRelay,
+  grantConnectionRelays,
+  listConnectionRelayIds,
+  listRelayConnectionIds,
+  listRelayConnectionMap,
   listRelays,
   revokeRelay,
   rotateRelay,
+  updateConnectionRelays,
+  updateRelay,
   verifyRelayToken,
 } from "./relays";
 import {
@@ -64,6 +71,7 @@ import {
   messagePage,
   passkeysPage,
   reauthPage,
+  relayDetailPage,
   relaysPage,
   sessionsPage,
   standaloneMessagePage,
@@ -554,6 +562,11 @@ export function createVaultApp(): Hono<AppEnv> {
         })
         .filter((entry) => Object.keys(entry.capabilities).length > 0);
       const connections = serviceFilter ? permitted.filter((entry) => entry.service === serviceFilter) : permitted;
+      const relaysById = new Map<string, RelayInfo>();
+      for (const entry of connections) {
+        for (const relay of entry.relays) relaysById.set(relay.id, relay);
+      }
+      const relays = Array.from(relaysById.values()).sort((a, b) => a.name.localeCompare(b.name));
       const noPermitted = permitted.length === 0;
       const serviceMiss = Boolean(serviceFilter) && permitted.length > 0 && connections.length === 0;
       const emptyReason = noPermitted ? "no_permitted_connections" : serviceMiss ? "no_service_match" : null;
@@ -566,7 +579,7 @@ export function createVaultApp(): Hono<AppEnv> {
         ? `No connections are permitted for this account yet. Ask a human admin to add a connection and grant your account access at ${urls.vault}/admin.`
         : serviceMiss
           ? `No permitted connection matches service "${serviceFilter}". Ask a human admin to add it and grant your account access at ${urls.vault}/admin.`
-          : "Pick a connection whose service matches the target (for example cloudflare); note its id, capabilities, and basePath (the relay path is appended to basePath).";
+          : "Pick a connection whose service matches the target; note its id, capabilities, basePath, and relays[] (choose one of its relay URLs for requests). If relays[] is empty, ask an admin to assign an active relay to that connection.";
       return jsonResponse({
         service: "claimcheck",
         authenticated: true,
@@ -574,14 +587,14 @@ export function createVaultApp(): Hono<AppEnv> {
         catalogScope: "permitted connections and capabilities for this account",
         user: agent.email,
         description:
-          "Human-approved credential broker for agents. Connections below are filtered to what your account is permitted to approve and use. Send a request for the credential(s) you want, have a human approve it in a browser, wait/poll for a short-lived vs_... session token, then call the relay.",
+          "Human-approved credential broker for agents. Connections below are filtered to what your account is permitted to approve and use; each connection lists the active relays allowed to relay it. Send a request for the credential(s) you want, have a human approve it in a browser, wait/poll for a short-lived vs_... session token, then call an allowed relay with that token.",
         guide: `${urls.vault}/`,
         llmsTxt: `${urls.vault}/llms.txt`,
         guideJson: `${urls.vault}/v1`,
-        relay: urls.relay,
+        relays,
         howTo: {
           "1_login_and_list":
-            `Authenticated as ${agent.email}. Read connections[] here for the credentials you are permitted to use. ` +
+            `Authenticated as ${agent.email}. Read connections[] here for the credentials you are permitted to use and each connection's relays[] for the relay name and URL to call. ` +
             listGuidance,
           "2_request":
             `Send a request for the credential(s) you want to use: POST ${urls.vault}/v1/requests with Authorization: Bearer <va_...> and {"reason":"...","label":"...","items":[{"connection":"<id>","capability":"<capability>"}]}`,
@@ -589,7 +602,8 @@ export function createVaultApp(): Hono<AppEnv> {
             "Show the returned approveUrl to the human. They approve in a browser (Cloudflare Access + passkey). Agents cannot approve their own request.",
           "4_poll":
             `GET ${urls.vault}/v1/requests/<requestId>?wait=55 with Authorization: Bearer <pollToken> (or connect to wsUrl) until HTTP 200 returns the one-time token.`,
-          "5_use": `curl -H 'X-Vault-Session: <token>' ${urls.relay}/v1/http/<connection>/<path>`,
+          "5_use":
+            "Use a relay listed in the connection's relays[] (name and URL): curl -H 'X-Vault-Session: <token>' <relay.url>/v1/http/<connection>/<path>. The relay secret is held only by the relay; the relay redeems your session token for a one-request signed plan.",
           "6_revoke": `POST ${urls.vault}/v1/revoke with {"token":"<token>"}`,
           fullGuide: `${urls.vault}/`,
         },
@@ -643,14 +657,18 @@ export function createVaultApp(): Hono<AppEnv> {
     const parsed = await parseJsonSafe(c.req.raw, 16_384);
     if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
     const input = parsed.value;
-    const result = await authorizeRequest(c.env, {
-      sessionToken: typeof input.sessionToken === "string" ? input.sessionToken : "",
-      connection: typeof input.connection === "string" ? input.connection : "",
-      method: typeof input.method === "string" ? input.method : "",
-      rawPath: typeof input.rawPath === "string" ? input.rawPath : "",
-      rawQuery: typeof input.rawQuery === "string" ? input.rawQuery : "",
-      mode: input.mode === "sql" ? "sql" : input.mode === "tunnel" ? "tunnel" : "http",
-    });
+    const result = await authorizeRequest(
+      c.env,
+      {
+        sessionToken: typeof input.sessionToken === "string" ? input.sessionToken : "",
+        connection: typeof input.connection === "string" ? input.connection : "",
+        method: typeof input.method === "string" ? input.method : "",
+        rawPath: typeof input.rawPath === "string" ? input.rawPath : "",
+        rawQuery: typeof input.rawQuery === "string" ? input.rawQuery : "",
+        mode: input.mode === "sql" ? "sql" : input.mode === "tunnel" ? "tunnel" : "http",
+      },
+      { relayId: relay.id },
+    );
     return jsonResponse(result);
   });
 
@@ -1448,21 +1466,57 @@ export function createVaultApp(): Hono<AppEnv> {
     );
   });
 
-  const relayPageData = async (db: D1Database) => ({
-    relays: (await listRelays(db)).map((row) => ({
-      id: row.id,
-      name: row.name,
-      status: row.status,
-      createdAt: row.created_at,
-      createdBy: row.created_by,
-      lastUsedAt: row.last_used_at,
-      revokedAt: row.revoked_at,
-    })),
-  });
+  const relayConnectionsData = async (db: D1Database) =>
+    (await db
+      .prepare("SELECT id, name, service, kind, status FROM connections ORDER BY name COLLATE NOCASE")
+      .all<{ id: string; name: string; service: string; kind: string; status: string }>()).results ?? [];
+
+  const relayPageData = async (db: D1Database) => {
+    const assignments = await listRelayConnectionMap(db);
+    return {
+      relays: (await listRelays(db)).map((row) => ({
+        id: row.id,
+        name: row.name,
+        url: row.url,
+        status: row.status,
+        createdAt: row.created_at,
+        createdBy: row.created_by,
+        lastUsedAt: row.last_used_at,
+        revokedAt: row.revoked_at,
+        connectionIds: assignments.get(row.id) ?? [],
+      })),
+      connections: await relayConnectionsData(db),
+    };
+  };
 
   app.get("/admin/relays", async (c) => {
     const { context, setCookie } = pageContext(c);
     return sendPage(relaysPage(context, await relayPageData(c.env.DB)), setCookie);
+  });
+
+  app.get("/admin/relays/:id", async (c) => {
+    const relay = await getRelay(c.env.DB, c.req.param("id"));
+    if (!relay) return errorPage(c, 404, "Not found", "Relay not found.");
+    const assigned = await listRelayConnectionIds(c.env.DB, relay.id);
+    const { context, setCookie } = pageContext(c);
+    return sendPage(
+      relayDetailPage(context, {
+        relay: {
+          id: relay.id,
+          name: relay.name,
+          url: relay.url,
+          status: relay.status,
+          createdAt: relay.created_at,
+          createdBy: relay.created_by,
+          lastUsedAt: relay.last_used_at,
+          revokedAt: relay.revoked_at,
+        },
+        connections: await relayConnectionsData(c.env.DB),
+        assignedConnectionIds: assigned,
+        saved: c.req.query("saved") === "1",
+      }),
+      setCookie,
+    );
   });
 
   app.post("/admin/relays", async (c) => {
@@ -1471,12 +1525,22 @@ export function createVaultApp(): Hono<AppEnv> {
       const form = await readForm(c.req.raw);
       if (!form) return errorPage(c, 413, "Too large", "The form submission was too large.");
       verifyCsrf(c.req.raw, requestUrl(c.req.raw), form.get("csrf"));
-      const created = await createRelay(c.env.DB, identity, form.get("name"));
+      const created = await createRelay(c.env.DB, identity, {
+        name: form.get("name"),
+        url: form.get("url"),
+        connectionIds: form.getAll("connection"),
+      });
       const { context, setCookie } = pageContext(c);
       return sendPage(
         relaysPage(context, {
           ...(await relayPageData(c.env.DB)),
-          created: { id: created.id, name: created.name, token: created.token, rotated: false },
+          created: {
+            id: created.id,
+            name: created.name,
+            url: created.url,
+            token: created.token,
+            rotated: false,
+          },
         }),
         setCookie,
       );
@@ -1487,6 +1551,28 @@ export function createVaultApp(): Hono<AppEnv> {
         error: error instanceof Error ? error.message : "unknown",
       });
       return errorPage(c, 503, "Unavailable", "Could not create the relay.");
+    }
+  });
+
+  app.post("/admin/relays/:id", async (c) => {
+    const identity = c.get("identity");
+    try {
+      const form = await readForm(c.req.raw);
+      if (!form) return errorPage(c, 413, "Too large", "The form submission was too large.");
+      verifyCsrf(c.req.raw, requestUrl(c.req.raw), form.get("csrf"));
+      const updated = await updateRelay(c.env.DB, identity, c.req.param("id"), {
+        name: form.get("name"),
+        url: form.get("url"),
+        connectionIds: form.getAll("connection"),
+      });
+      return c.redirect(`/admin/relays/${encodeURIComponent(updated.id)}?saved=1`, 303);
+    } catch (error) {
+      if (error instanceof CsrfError) return errorPage(c, 403, "Forbidden", "Request origin or CSRF token did not match.");
+      if (error instanceof RelayError) return errorPage(c, error.status, "Relay error", error.message);
+      console.error("[relays] update failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      return errorPage(c, 503, "Unavailable", "Could not update the relay.");
     }
   });
 
@@ -1501,7 +1587,13 @@ export function createVaultApp(): Hono<AppEnv> {
       return sendPage(
         relaysPage(context, {
           ...(await relayPageData(c.env.DB)),
-          created: { id: rotated.id, name: rotated.name, token: rotated.token, rotated: true },
+          created: {
+            id: rotated.id,
+            name: rotated.name,
+            url: rotated.url,
+            token: rotated.token,
+            rotated: true,
+          },
         }),
         setCookie,
       );
@@ -1574,6 +1666,8 @@ export function createVaultApp(): Hono<AppEnv> {
     )
       .bind(id)
       .all<{ id: string; subject_type: string; subject_id: string; capability: string; subject_label: string | null }>();
+    const relays = await listRelays(c.env.DB);
+    const assignedRelayIds = await listConnectionRelayIds(c.env.DB, id);
     const { context, setCookie } = pageContext(c);
     return sendPage(
       connectionDetailPage(context, {
@@ -1610,9 +1704,35 @@ export function createVaultApp(): Hono<AppEnv> {
           subject_label: row.subject_label ?? row.subject_id,
           capability: row.capability,
         })),
+        relays: relays.map((row) => ({
+          id: row.id,
+          name: row.name,
+          url: row.url,
+          status: row.status,
+        })),
+        assignedRelayIds,
       }),
       setCookie,
     );
+  });
+
+  app.post("/admin/connections/:id/relays", async (c) => {
+    const id = c.req.param("id");
+    const identity = c.get("identity");
+    try {
+      const form = await readForm(c.req.raw);
+      if (!form) return errorPage(c, 413, "Too large", "The form submission was too large.");
+      verifyCsrf(c.req.raw, requestUrl(c.req.raw), form.get("csrf"));
+      await updateConnectionRelays(c.env.DB, identity, id, form.getAll("relay"));
+      return c.redirect(`/admin/connections/${encodeURIComponent(id)}`, 303);
+    } catch (error) {
+      if (error instanceof CsrfError) return errorPage(c, 403, "Forbidden", "Request origin or CSRF token did not match.");
+      if (error instanceof RelayError) return errorPage(c, error.status, "Relay error", error.message);
+      console.error("[admin] update connection relays failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      return errorPage(c, 503, "Unavailable", "Could not update relay access for the connection.");
+    }
   });
 
   app.get("/admin/connections/:id/rotate", async (c) => {
@@ -1802,6 +1922,7 @@ export function createVaultApp(): Hono<AppEnv> {
        ORDER BY c.name COLLATE NOCASE`,
     ).all<{ id: string; name: string; kind: string; capabilities: string }>();
     const passkeyCounts = await passkeyCountsByUser(db);
+    const activeRelays = (await listRelays(db)).filter((relay) => relay.status === "active");
 
     const groups = (groupsResult.results ?? []).map((group) => ({
       id: group.id,
@@ -1841,6 +1962,7 @@ export function createVaultApp(): Hono<AppEnv> {
           name: row.name,
           capabilities: connectionCapabilities(row.kind, row.capabilities),
         })),
+        relays: activeRelays.map((row) => ({ id: row.id, name: row.name, url: row.url })),
       }),
       setCookie,
     );
@@ -2002,9 +2124,14 @@ export function createVaultApp(): Hono<AppEnv> {
           ).bind(permissionId, subjectType, subjectId, connectionId, capability, identity.email, Date.now()),
         ]);
       }
+      const relayIds = form.getAll("relay");
+      if (relayIds.length > 0) {
+        await grantConnectionRelays(c.env.DB, identity, connectionId, relayIds);
+      }
       return c.redirect("/admin/access", 303);
     } catch (error) {
       if (error instanceof CsrfError) return errorPage(c, 403, "Forbidden", "Request origin or CSRF token did not match.");
+      if (error instanceof RelayError) return errorPage(c, error.status, "Relay error", error.message);
       console.error("[admin] grant permission failed", { error: error instanceof Error ? error.message : "unknown" });
       return errorPage(c, 503, "Unavailable", "Could not grant the permission.");
     }

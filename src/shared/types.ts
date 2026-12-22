@@ -54,6 +54,13 @@ export interface SealedEnvelope {
   ct: string;
 }
 
+export interface RelayInfo {
+  id: string;
+  name: string;
+  /** Public base URL agents use to reach this relay (for example https://relay.example.com). */
+  url: string;
+}
+
 export interface CatalogHttpConnection {
   id: string;
   name: string;
@@ -67,6 +74,8 @@ export interface CatalogHttpConnection {
   maxTtlSeconds: number;
   defaultTtlSeconds: number;
   requirePasskey: boolean;
+  /** Active relays that are explicitly allowed to relay this connection. */
+  relays: RelayInfo[];
 }
 
 export interface RequestItemInput {

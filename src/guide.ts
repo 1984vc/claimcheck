@@ -103,8 +103,12 @@ STEP 1 — Log the user in to Claimcheck, then get the list of available credent
   A connection entry also tells you its allowed capabilities ("read", "write", ...),
   maxTtlSeconds, defaultTtlSeconds, whether requirePasskey is true, and for HTTP
   connections basePath (for example Cloudflare connections often have basePath
-  "/client/v4/"; call ${r}/v1/http/cloudflare/zones, not .../client/v4/zones,
-  because the relay prepends basePath). If no matching connection exists, the
+  "/client/v4/"; call <relay.url>/v1/http/cloudflare/zones, not .../client/v4/zones,
+  because the relay prepends basePath). It also lists relays[] — the active relays
+  allowed to relay this credential, each with {id, name, url}. Use one of those
+  relay URLs; top-level relays[] deduplicates the relays referenced by the
+  permitted connections. If relays[] is empty, ask an admin to assign an active
+  relay at ${u}/admin/relays. If no matching connection exists, the
   catalog returns empty:true with emptyReason "no_permitted_connections" or
   "no_service_match"; tell the user an admin must add/grant it at ${u}/admin
   (never ask the user to paste a raw credential to you).
@@ -170,13 +174,19 @@ STEP 4 — Wait or poll for the one-time session token
     hosted CLI or a runtime that supports headers. The HTTP long-poll above is
     the most curl-friendly option.
 
-STEP 5 — Use the token through the relay
+STEP 5 — Use the token through an allowed relay
+  Pick a relay URL from connections[].relays[] (for example
+  "https://claimcheck-relay.example.com"; the example below uses ${r} as a
+  placeholder). Requests to a relay that is not assigned to the connection are
+  denied with reason "relay_not_allowed".
   curl -sS -H "X-Vault-Session: <SESSION_TOKEN>" \\
-    "${r}/v1/http/<CONNECTION_ID>/<upstream-path-and-query>"
+    "<relay.url>/v1/http/<CONNECTION_ID>/<upstream-path-and-query>"
 
+  The relay holds its own relay secret; the vault only returns a credential plan
+  when it receives BOTH that relay secret and your active vs_... session token.
   Drop-in SDK/CLI mode: you may also pass "Authorization: Bearer vs_..." instead of
   X-Vault-Session (e.g. set OPENAI_BASE_URL or CLOUDFLARE_API_BASE_URL to
-  ${r}/v1/http/<CONNECTION_ID> and the API token env var to your vs_... token).
+  <relay.url>/v1/http/<CONNECTION_ID> and the API token env var to your vs_... token).
   The relay swaps it for the connection's sealed credential upstream; you never see
   the raw credential. You may call only the granted connection + capability
   methods (read = GET/HEAD/OPTIONS) until the session expires. The path after
@@ -315,6 +325,8 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
     cli: `${u}/v1/cli.mjs`,
     catalog: `${u}/v1/catalog`,
     relay: r,
+    relays:
+      "GET /v1/catalog returns top-level relays[] and connections[].relays[] (each {id, name, url}). Use a relay listed for the connection's credential; a relay must be assigned to that connection. Hosted CLI commands select an allowed relay from the catalog automatically (override with --relay or GRANT_RELAY_URL).",
     lifecycle: ["login", "catalog", "grant", "session", "proxy", "revoke"],
     tokenPersistence: {
       catalogToken: "va_... token from POST /v1/login; 30 days, used only for /v1/catalog and /v1/whoami. Save privately (hosted CLI writes ~/.config/claimcheck/<vault-host>.json with mode 0600) or pass in env GRANT_CATALOG_TOKEN.",
@@ -327,17 +339,17 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
       `Send a request for the credential(s) you want to use with POST ${u}/v1/requests.`,
       "Show the human the returned approveUrl; they approve in a browser. Grant TTL starts at approval; approval confirmation shows expiresAt.",
       "Wait on waitUrl (?wait=55) or wsUrl (/v1/requests/<id>/ws) with Authorization: Bearer <pollToken> until the one-time vs_... session token is delivered.",
-      `Call ${r} with X-Vault-Session: <token> (or Authorization: Bearer <token>). The path after the connection id is appended to that connection's basePath from the catalog (e.g. Cloudflare basePath /client/v4/ -> /v1/http/cloudflare/zones). Then POST ${u}/v1/revoke when done.`,
+      `Call a relay listed in that connection's relays[] (name + url) with X-Vault-Session: <token> (or Authorization: Bearer <token>). The path after the connection id is appended to that connection's basePath from the catalog (e.g. Cloudflare basePath /client/v4/ -> /v1/http/cloudflare/zones). If relays[] is empty, ask an admin to assign a relay. Then POST ${u}/v1/revoke when done.`,
     ],
     ifAskedFor: {
       example: `get a key from ${u} for cloudflare`,
       steps: [
         `If you do not have a 30-day va_... catalog token yet, POST ${u}/v1/login, show loginUrl to the human to authorize via Cloudflare Access, and poll GET ${u}/v1/login/<loginId> with Bearer <pollToken>. HTTP 202 means pending; HTTP 200 returns the va_... token. You can check it at any time with GET ${u}/v1/whoami.`,
-        `GET ${u}/v1/catalog with Authorization: Bearer <va_...> and find the connection where service matches (e.g. cloudflare); note its id, capabilities, and basePath. If none exists (empty:true, emptyReason no_permitted_connections or no_service_match), ask a human admin to add it and grant access at ${u}/admin.`,
+        `GET ${u}/v1/catalog with Authorization: Bearer <va_...> and find the connection where service matches (e.g. cloudflare); note its id, capabilities, basePath, and relays[] (the relay name/URL allowed to relay it). If none exists (empty:true, emptyReason no_permitted_connections or no_service_match), ask a human admin to add it and grant access at ${u}/admin. If relays[] is empty, ask an admin to assign an active relay at ${u}/admin/relays.`,
         `POST ${u}/v1/requests with a JSON body like {"reason":"...","label":"...","items":[{"connection":"<id>","capability":"read"}]}.`,
         "Give the human the returned approveUrl; they approve in a browser (Cloudflare Access / passkey). Do not try to approve yourself. TTL starts at approval.",
         `GET ${u}/v1/requests/<requestId>?wait=55 (or connect to wsUrl) with Authorization: Bearer <pollToken> until HTTP 200 returns the one-time vs_... session token. Use ${u}/v1/requests/<requestId> without wait for an immediate status check.`,
-        `curl -H 'X-Vault-Session: <token>' ${r}/v1/http/<connection>/<path> to call the upstream through the relay. Paths are relative to the connection's basePath from the catalog: Cloudflare often uses /client/v4/, so use /v1/http/<id>/zones, not /v1/http/<id>/client/v4/zones.`,
+        `curl -H 'X-Vault-Session: <token>' <relay.url>/v1/http/<connection>/<path> to call the upstream through a relay listed in that connection's relays[] (the relay must be assigned to the connection; e.g. ${r} is the configured default placeholder). Paths are relative to the connection's basePath from the catalog: Cloudflare often uses /client/v4/, so use /v1/http/<id>/zones, not /v1/http/<id>/client/v4/zones.`,
         `POST ${u}/v1/revoke {"token":"<token>"} when finished.`,
         "If a non-browser client receives a 403 HTML page with Cloudflare error code 1010, set an explicit User-Agent (or use curl); that is an edge WAF/bot rule before the Worker.",
       ],
@@ -398,7 +410,7 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
         path: "/v1/catalog",
         headers: { Authorization: "Bearer <va_...>" },
         query: { service: "optional exact service filter" },
-        success: "200 {authenticated:true, account:{email}, catalogScope, connections:[{id, service, basePath?, capabilities, maxTtlSeconds, defaultTtlSeconds, requirePasskey}], empty, emptyReason, message}",
+        success: "200 {authenticated:true, account:{email}, catalogScope, relays:[{id,name,url}], connections:[{id, service, basePath?, capabilities, maxTtlSeconds, defaultTtlSeconds, requirePasskey, relays:[{id,name,url}]}], empty, emptyReason, message}",
         unauthenticated: "401 {authenticated:false, error:'authentication_required', howToLogin}",
         emptyReasons: ["no_permitted_connections", "no_service_match"],
       },
@@ -438,9 +450,9 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
       revoke: { method: "POST", path: "/v1/revoke", body: { token: "vs_..." } },
       relayCall: {
         method: "ANY allowed by capability",
-        url: `${r}/v1/http/<connection>/<path>`,
+        url: "<relay.url from connections[].relays[]>/v1/http/<connection>/<path>",
         headers: { "X-Vault-Session": "vs_..." },
-        note: "Credential is injected upstream; use only granted methods and paths. <path> is appended to the connection's basePath from /v1/catalog (Cloudflare often /client/v4/, so /v1/http/cloudflare/zones reaches https://api.cloudflare.com/client/v4/zones). Passing a path that already includes basePath is also accepted without double-prefixing. Error bodies are JSON {\"error\":\"denied\",\"reason\":\"...\"}; a 403 HTML Cloudflare error 1010 is an edge WAF/bot rejection, so set User-Agent or use curl.",
+        note: "Use a relay URL listed for the connection in /v1/catalog; a relay not assigned to that connection returns relay_not_allowed. A relay needs both its own relay secret and your active vs_... session token to obtain a credential plan from the vault. Credential is injected upstream; use only granted methods and paths. <path> is appended to the connection's basePath from /v1/catalog (Cloudflare often /client/v4/, so /v1/http/cloudflare/zones reaches https://api.cloudflare.com/client/v4/zones). Passing a path that already includes basePath is also accepted without double-prefixing. Error bodies are JSON {\"error\":\"denied\",\"reason\":\"...\"}; a 403 HTML Cloudflare error 1010 is an edge WAF/bot rejection, so set User-Agent or use curl.",
       },
       sqlQuery: {
         method: "POST",
@@ -537,7 +549,7 @@ export function agentGuideHtml(baseUrl: string, relayBaseUrl = ""): string {
 # HTTP 202 = pending; HTTP 200 = approved and returns va_...
 curl -sS ${escapeHtml(u)}/v1/whoami -H "Authorization: Bearer &lt;VA_TOKEN&gt;"
 curl -sS ${escapeHtml(u)}/v1/catalog -H "Authorization: Bearer &lt;VA_TOKEN&gt;"</pre>
-            <p class="muted">Unauthenticated catalog access returns 401 <span class="inline-code">authentication_required</span>. Find the connection whose <span class="inline-code">service</span> matches the request and note its <span class="inline-code">id</span>, capabilities, and <span class="inline-code">basePath</span>. Append the relay path after the connection id to that basePath (for Cloudflare, basePath is often <span class="inline-code">/client/v4/</span>, so use <span class="inline-code">/v1/http/cloudflare/zones</span>). An empty list includes <span class="inline-code">emptyReason</span> (<span class="inline-code">no_permitted_connections</span> or <span class="inline-code">no_service_match</span>).</p>
+            <p class="muted">Unauthenticated catalog access returns 401 <span class="inline-code">authentication_required</span>. Find the connection whose <span class="inline-code">service</span> matches the request and note its <span class="inline-code">id</span>, capabilities, <span class="inline-code">basePath</span>, and <span class="inline-code">relays[]</span> (each relay has a <span class="inline-code">name</span> and <span class="inline-code">url</span>; top-level <span class="inline-code">relays[]</span> deduplicates them). Use a relay URL listed for that credential; if <span class="inline-code">relays[]</span> is empty, ask an admin to assign an active relay at <span class="inline-code">/admin/relays</span>. Append the relay path after the connection id to the connection's basePath (for Cloudflare, basePath is often <span class="inline-code">/client/v4/</span>, so use <span class="inline-code">/v1/http/cloudflare/zones</span>). An empty catalog includes <span class="inline-code">emptyReason</span> (<span class="inline-code">no_permitted_connections</span> or <span class="inline-code">no_service_match</span>).</p>
           </div>
         </li>
         <li class="step-item">
@@ -562,7 +574,7 @@ curl -sS ${escapeHtml(u)}/v1/catalog -H "Authorization: Bearer &lt;VA_TOKEN&gt;"
         <li class="step-item">
           <span class="step-num">5</span>
           <div class="step-body">
-            <p><strong>Call the upstream through the relay.</strong> Send <span class="inline-code">X-Vault-Session: &lt;token&gt;</span> to <span class="inline-code">${escapeHtml(r)}/v1/http/&lt;connection&gt;/&lt;path&gt;</span>. The path is appended to the connection's <span class="inline-code">basePath</span> from the catalog; the relay injects the sealed credential upstream; you never see the raw secret. If a non-browser client gets an HTML 403 with Cloudflare error code 1010, set an explicit <span class="inline-code">User-Agent</span> or use curl (edge WAF/bot rule).</p>
+            <p><strong>Call the upstream through an allowed relay.</strong> Send <span class="inline-code">X-Vault-Session: &lt;token&gt;</span> to <span class="inline-code">&lt;relay.url&gt;/v1/http/&lt;connection&gt;/&lt;path&gt;</span>, where <span class="inline-code">relay.url</span> comes from the connection's <span class="inline-code">relays[]</span> in the catalog (the default configured relay is <span class="inline-code">${escapeHtml(r)}</span>). Requests through a relay not assigned to that connection are denied with <span class="inline-code">relay_not_allowed</span>. The relay holds its own relay secret; the vault only releases a credential plan when it receives that relay secret <strong>and</strong> your active <span class="inline-code">vs_...</span> session token. The path is appended to the connection's <span class="inline-code">basePath</span> from the catalog; the relay injects the sealed credential upstream; you never see the raw secret. If a non-browser client gets an HTML 403 with Cloudflare error code 1010, set an explicit <span class="inline-code">User-Agent</span> or use curl (edge WAF/bot rule).</p>
           </div>
         </li>
         <li class="step-item">
@@ -608,7 +620,7 @@ curl -sS -X POST -H "X-Vault-Session: $TOKEN" \\
 # 4. Revoke when done:
 curl -sS -X POST ${escapeHtml(u)}/v1/revoke \\
   -H 'content-type: application/json' -d '{"token":"vs_..."}'</pre>
-      <p class="subtle">The path after the connection id is appended to that connection's base path. The relay injects the upstream credential; you never receive it.</p>
+      <p class="subtle">Replace <span class="inline-code">${escapeHtml(r)}</span> in the examples with a relay URL listed in that connection's <span class="inline-code">relays[]</span> from <a href="/v1/catalog">/v1/catalog</a>. The path after the connection id is appended to that connection's base path. The relay injects the upstream credential; you never receive it.</p>
     </section>
 
     <section class="card">
@@ -646,7 +658,7 @@ curl -sS -X POST ${escapeHtml(u)}/v1/revoke \\
             <tr><td><span class="badge risk-write">POST</span></td><td class="mono">${escapeHtml(u)}/v1/login</td><td class="muted">Start 30-day agent login: <span class="mono">{"label":"..."}</span></td></tr>
             <tr><td><span class="badge risk-read">GET</span></td><td class="mono">${escapeHtml(u)}/v1/login/:id</td><td class="muted">Poll with <span class="mono">Bearer &lt;pollToken&gt;</span>: 202 pending, 200 returns va_...</td></tr>
             <tr><td><span class="badge risk-read">GET</span></td><td class="mono">${escapeHtml(u)}/v1/whoami</td><td class="muted">Validate a va_... token: account, label, expiry</td></tr>
-            <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/v1/catalog">${escapeHtml(u)}/v1/catalog</a></td><td class="muted">Permitted connections and capabilities (requires Bearer va_...)</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/v1/catalog">${escapeHtml(u)}/v1/catalog</a></td><td class="muted">Permitted connections, capabilities, and allowed relays with URLs (requires Bearer va_...)</td></tr>
             <tr><td><span class="badge risk-write">POST</span></td><td class="mono">${escapeHtml(u)}/v1/requests</td><td class="muted">Create approval request: <span class="mono">{items, reason, label?}</span></td></tr>
             <tr><td><span class="badge risk-read">GET</span></td><td class="mono">${escapeHtml(u)}/v1/requests/:id</td><td class="muted">Poll with <span class="mono">Authorization: Bearer &lt;pollToken&gt;</span></td></tr>
             <tr><td><span class="badge risk-write">POST</span></td><td class="mono">${escapeHtml(u)}/v1/revoke</td><td class="muted">Revoke <span class="mono">{"token":"vs_..."}</span></td></tr>

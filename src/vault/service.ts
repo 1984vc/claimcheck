@@ -39,6 +39,7 @@ import {
 import { loadKeyring, decryptHttpVersion, decryptPostgresVersion } from "../crypto/keyring";
 import type { NormalizedPostgresBody } from "../shared/validation";
 import { sanitizeErrorMessage } from "../shared/headers";
+import { activeRelaysByConnection, relayAllowsConnection } from "./relays";
 
 export function blockedHosts(env: Pick<Env, "BLOCKED_UPSTREAM_HOSTS" | "VAULT_PUBLIC_HOST" | "PROXY_PUBLIC_HOST" | "VAULT_PUBLIC_URL" | "PROXY_PUBLIC_URL" | "ACCESS_TEAM_DOMAIN">): Set<string> {
   const hosts = new Set<string>();
@@ -79,11 +80,17 @@ export function catalogEntry(row: ConnectionRow & VersionRow): CatalogHttpConnec
     maxTtlSeconds: row.max_ttl_seconds,
     defaultTtlSeconds: row.default_ttl_seconds,
     requirePasskey: Boolean(row.require_passkey),
+    relays: [],
   };
 }
 
+async function withRelayAccess(db: D1Database, entries: CatalogHttpConnection[]): Promise<CatalogHttpConnection[]> {
+  const byConnection = await activeRelaysByConnection(db);
+  return entries.map((entry) => ({ ...entry, relays: byConnection.get(entry.id) ?? [] }));
+}
+
 export async function catalog(db: D1Database): Promise<CatalogHttpConnection[]> {
-  return (await listActiveConnections(db)).map(catalogEntry);
+  return withRelayAccess(db, (await listActiveConnections(db)).map(catalogEntry));
 }
 
 /**
@@ -100,7 +107,7 @@ export async function catalogForEnv(db: D1Database, env: Env): Promise<CatalogHt
   } catch {
     keys = null;
   }
-  return Promise.all(
+  const entries = await Promise.all(
     rows.map(async (row) => {
       const entry = catalogEntry(row);
       if (keys && row.kind === "http") {
@@ -125,6 +132,7 @@ export async function catalogForEnv(db: D1Database, env: Env): Promise<CatalogHt
       return entry;
     }),
   );
+  return withRelayAccess(db, entries);
 }
 
 export function parseSessionToken(token: string): { sessionId: string; secret: string } | null {
@@ -163,7 +171,11 @@ export function capabilitiesEqual(
  * WorkerEntrypoint RPC) and by the combined-role Worker. Never throws with a
  * credential; every failure is a closed deny.
  */
-export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise<AuthorizeResult> {
+export async function authorizeRequest(
+  env: Env,
+  input: AuthorizeInput,
+  options: { relayId?: string } = {},
+): Promise<AuthorizeResult> {
   const activeSecrets: string[] = [];
   try {
     if (!input || typeof input !== "object") return deny("invalid_request");
@@ -213,6 +225,11 @@ export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise
     ]);
     if (userStatus !== "active") return deny("user_suspended");
     if (!permitted) return deny("not_permitted");
+
+    if (options.relayId) {
+      const relayAllowed = await relayAllowsConnection(env.DB, options.relayId, connectionId);
+      if (!relayAllowed) return deny("relay_not_allowed");
+    }
 
     const versionRow = await env.DB.prepare(
       `SELECT v.*, c.id AS c_id, c.name AS c_name, c.description AS c_description,

@@ -420,72 +420,119 @@ export function adminHomePage(
   );
 }
 
+interface RelayConnectionOption {
+  id: string;
+  name: string;
+  service: string;
+  kind: string;
+  status: string;
+}
+
+function relayConnectionPicker(
+  connections: RelayConnectionOption[],
+  selected: Set<string>,
+  disabled = false,
+): string {
+  if (connections.length === 0) return `<span class="subtle">No connections yet.</span>`;
+  return `<div class="relay-connection-list">${connections
+    .map(
+      (connection) =>
+        `<label class="relay-connection-option"><input type="checkbox" name="connection" value="${escapeHtml(connection.id)}"${selected.has(connection.id) ? " checked" : ""}${disabled || connection.status !== "active" ? " disabled" : ""}> <span>${escapeHtml(connection.name)} <span class="mono subtle">${escapeHtml(connection.id)}</span></span></label>`,
+    )
+    .join("")}</div>`;
+}
+
+function relayFacts(relay: {
+  id: string;
+  name: string;
+  url: string;
+  status: string;
+  createdAt: number;
+  createdBy: string;
+  lastUsedAt: number | null;
+  revokedAt: number | null;
+}): string {
+  return `<dl class="facts">
+    <div><dt>Relay ID</dt><dd class="mono">${escapeHtml(relay.id)}</dd></div>
+    <div><dt>Relay URL</dt><dd class="mono">${relay.url ? escapeHtml(relay.url) : `<span class="subtle">not set</span>`}</dd></div>
+    <div><dt>Status</dt><dd>${statusBadge(relay.status)}</dd></div>
+    <div><dt>Created</dt><dd>${formatTime(relay.createdAt)} by ${escapeHtml(relay.createdBy)}</dd></div>
+    <div><dt>Last used</dt><dd>${relay.lastUsedAt ? formatTime(relay.lastUsedAt) : `<span class="subtle">never</span>`}</dd></div>
+    ${relay.revokedAt ? `<div><dt>Revoked</dt><dd>${formatTime(relay.revokedAt)}</dd></div>` : ""}
+  </dl>`;
+}
+
+function relaySecretNotice(created: { id: string; name: string; url: string; token: string; rotated: boolean }): string {
+  return `<section class="card">
+    <div class="card-header">
+      <h2>${created.rotated ? "Relay secret rotated" : "Relay provisioned"}</h2>
+      <span class="badge status-active">${escapeHtml(created.name)}</span>
+    </div>
+    <div class="alert warn">
+      Copy this secret now. The vault stores only its SHA-256 hash, so it will not be shown again.
+      Put it on the relay as <span class="mono">VAULT_RELAY_TOKEN</span>; do not put it in the agent CLI.
+    </div>
+    <div class="field-grid">
+      <label class="field">Relay token
+        <input id="relay-secret-value" class="mono" readonly autocomplete="off" spellcheck="false" value="${escapeHtml(created.token)}">
+        <span class="field-hint">Relay <span class="mono">${escapeHtml(created.name)}</span> (${escapeHtml(created.id)}) at <span class="mono">${escapeHtml(created.url)}</span>. Requests must include this token plus the agent/machine's <span class="mono">vs_...</span> session token.</span>
+      </label>
+    </div>
+    <div class="form-actions">
+      <button type="button" class="button" data-copy-target="#relay-secret-value">Copy relay token</button>
+      <a class="button ghost" href="/admin/relays/${escapeHtml(created.id)}">Manage relay access</a>
+    </div>
+  </section>`;
+}
+
 export function relaysPage(
   context: PageContext,
   data: {
     relays: Array<{
       id: string;
       name: string;
+      url: string;
       status: string;
       createdAt: number;
       createdBy: string;
       lastUsedAt: number | null;
       revokedAt: number | null;
+      connectionIds: string[];
     }>;
-    created?: { id: string; name: string; token: string; rotated: boolean } | null;
+    connections: RelayConnectionOption[];
+    created?: { id: string; name: string; url: string; token: string; rotated: boolean } | null;
   },
 ): string {
   const activeCount = data.relays.filter((relay) => relay.status === "active").length;
-  const createdNotice = data.created
-    ? `<section class="card">
-        <div class="card-header">
-          <h2>${data.created.rotated ? "Relay secret rotated" : "Relay provisioned"}</h2>
-          <span class="badge status-active">${escapeHtml(data.created.name)}</span>
-        </div>
-        <div class="alert warn">
-          Copy this secret now. The vault stores only its SHA-256 hash, so it will not be shown again.
-          Put it on the relay as <span class="mono">VAULT_RELAY_TOKEN</span>; do not put it in the agent CLI.
-        </div>
-        <div class="field-grid">
-          <label class="field">Relay token
-            <input id="relay-secret-value" class="mono" readonly autocomplete="off" spellcheck="false" value="${escapeHtml(data.created.token)}">
-            <span class="field-hint">Relay ID <span class="mono">${escapeHtml(data.created.id)}</span>. Requests must include this token plus the agent/machine's <span class="mono">vs_...</span> session token.</span>
-          </label>
-        </div>
-        <div class="form-actions">
-          <button type="button" class="button" data-copy-target="#relay-secret-value">Copy relay token</button>
-          <a class="button ghost" href="/admin/relays">Done</a>
-        </div>
-      </section>`
-    : "";
+  const connectionNames = new Map(data.connections.map((connection) => [connection.id, connection.name]));
+  const createdNotice = data.created ? relaySecretNotice(data.created) : "";
   const rows = data.relays
-    .map(
-      (relay) => `<tr>
+    .map((relay) => {
+      const credentials = relay.connectionIds.length
+        ? relay.connectionIds
+            .map((id) => escapeHtml(connectionNames.get(id) ?? id))
+            .join(", ")
+        : `<span class="subtle">none</span>`;
+      return `<tr>
         <td>
-          <span class="cell-title">${escapeHtml(relay.name)}</span>
+          <a class="cell-title" href="/admin/relays/${escapeHtml(relay.id)}">${escapeHtml(relay.name)}</a>
           <div class="cell-sub mono">${escapeHtml(relay.id)}</div>
         </td>
+        <td class="mono">${relay.url ? escapeHtml(relay.url) : `<span class="subtle">not set</span>`}</td>
+        <td>${credentials}</td>
         <td>${statusBadge(relay.status)}</td>
-        <td>${formatTime(relay.createdAt)}</td>
         <td>${relay.lastUsedAt ? formatTime(relay.lastUsedAt) : `<span class="subtle">never</span>`}</td>
         <td>
           ${
             relay.status === "active"
               ? `<div class="actions">
-                  <form method="post" action="/admin/relays/${escapeHtml(relay.id)}/rotate" class="inline">
-                    ${csrfField(context.csrf)}
-                    <button class="button ghost" type="submit">Rotate secret</button>
-                  </form>
-                  <form method="post" action="/admin/relays/${escapeHtml(relay.id)}/revoke" class="inline" data-confirm="Revoke this relay? Its token will stop working immediately.">
-                    ${csrfField(context.csrf)}
-                    <button class="button danger" type="submit">Revoke</button>
-                  </form>
+                  <a class="button ghost" href="/admin/relays/${escapeHtml(relay.id)}">Edit / access</a>
                 </div>`
               : `<span class="subtle">${relay.revokedAt ? `revoked ${escapeHtml(new Date(relay.revokedAt).toISOString())}` : "revoked"}</span>`
           }
         </td>
-      </tr>`,
-    )
+      </tr>`;
+    })
     .join("");
   return layout(
     "Relays",
@@ -493,7 +540,7 @@ export function relaysPage(
     `<div class="page-header">
       <div class="page-header-text">
         <h1>Relays</h1>
-        <p class="page-subtitle">Provision standalone data-plane relays that may authenticate to the vault's plan endpoint.</p>
+        <p class="page-subtitle">Provision data-plane relays, publish their base URLs, and choose which credentials each relay may relay.</p>
       </div>
     </div>
     ${createdNotice}
@@ -510,21 +557,30 @@ export function relaysPage(
     <section class="card">
       <div class="card-header">
         <h2>Provision relay</h2>
-        <span class="subtle">Each relay gets its own revocable secret</span>
+        <span class="subtle">Each relay gets its own URL, revocable secret, and credential allowlist</span>
       </div>
       <form method="post" action="/admin/relays">
         ${csrfField(context.csrf)}
         <div class="field-grid">
           <label class="field">Relay name
             <input name="name" required maxlength="120" placeholder="e.g. fly-claimcheck-relay-sjc">
-            <span class="field-hint">Shown in the admin list and audit log. The generated token is displayed once.</span>
+            <span class="field-hint">Published in the agent catalog with the relay URL. The generated token is displayed once.</span>
           </label>
+          <label class="field">Relay URL
+            <input name="url" type="url" required maxlength="500" placeholder="https://relay.example.com">
+            <span class="field-hint">Public base URL agents use to reach this relay (no path needed).</span>
+          </label>
+        </div>
+        <div class="field">
+          <span class="field-label">Credentials this relay may relay</span>
+          ${relayConnectionPicker(data.connections, new Set())}
+          <span class="field-hint">Only selected connections can be relayed by this relay. You can change this later.</span>
         </div>
         <div class="form-actions">
           <button class="button primary" type="submit">${ICONS.plus}<span>Create relay</span></button>
         </div>
       </form>
-      <p class="muted">A relay token authorizes only the relay-facing plan endpoint. The vault still requires a valid, unexpired agent/machine session grant, and every request is checked against the vault's ACL and kill switch.</p>
+      <p class="muted">A relay secret authorizes only the relay-facing plan endpoint. The vault still requires a valid, unexpired agent/machine session grant and checks that this relay is allowed to relay the requested connection on every call.</p>
     </section>
     <section class="card">
       <div class="card-header">
@@ -533,8 +589,96 @@ export function relaysPage(
       </div>
       ${
         rows
-          ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Relay</th><th>Status</th><th>Created</th><th>Last used</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Relay</th><th>URL</th><th>Credentials</th><th>Status</th><th>Last used</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`
           : `<div class="empty-state">No relays provisioned yet. Create one to deploy a standalone Go relay.</div>`
+      }
+    </section>`,
+    { active: "relays" },
+  );
+}
+
+export function relayDetailPage(
+  context: PageContext,
+  data: {
+    relay: {
+      id: string;
+      name: string;
+      url: string;
+      status: string;
+      createdAt: number;
+      createdBy: string;
+      lastUsedAt: number | null;
+      revokedAt: number | null;
+    };
+    connections: RelayConnectionOption[];
+    assignedConnectionIds: string[];
+    saved?: boolean;
+  },
+): string {
+  const selected = new Set(data.assignedConnectionIds);
+  const active = data.relay.status === "active";
+  const assignedConnections = data.connections.filter((connection) => selected.has(connection.id));
+  return layout(
+    `Relay ${data.relay.name}`,
+    context,
+    `<div class="breadcrumb"><a href="/admin/relays">Relays</a><span>/</span><span>${escapeHtml(data.relay.name)}</span></div>
+    <div class="page-header">
+      <div class="page-header-text">
+        <h1>${escapeHtml(data.relay.name)}</h1>
+        <p class="page-subtitle">Public relay endpoint and the credentials it is allowed to relay.</p>
+      </div>
+      ${
+        active
+          ? `<div class="actions">
+              <form method="post" action="/admin/relays/${escapeHtml(data.relay.id)}/rotate" class="inline" data-confirm="Rotate this relay's secret? The old secret will stop working immediately.">
+                ${csrfField(context.csrf)}
+                <button class="button ghost" type="submit">Rotate secret</button>
+              </form>
+              <form method="post" action="/admin/relays/${escapeHtml(data.relay.id)}/revoke" class="inline" data-confirm="Revoke this relay? Its token will stop working immediately.">
+                ${csrfField(context.csrf)}
+                <button class="button danger" type="submit">Revoke relay</button>
+              </form>
+            </div>`
+          : ""
+      }
+    </div>
+    ${data.saved ? `<div class="alert success">Relay settings saved.</div>` : ""}
+    <section class="card">
+      ${relayFacts(data.relay)}
+      ${
+        data.relay.url
+          ? `<p class="muted">Agents will see this relay as <span class="mono">${escapeHtml(data.relay.name)}</span> at <span class="mono">${escapeHtml(data.relay.url)}</span> for every credential selected below.</p>`
+          : `<div class="alert warn">This relay has no URL yet, so it is omitted from the agent catalog until one is set.</div>`
+      }
+    </section>
+    <section class="card">
+      <div class="card-header">
+        <h2>Credential access</h2>
+        <span class="subtle">${assignedConnections.length} connection${assignedConnections.length === 1 ? "" : "s"}</span>
+      </div>
+      ${
+        active
+          ? `<form method="post" action="/admin/relays/${escapeHtml(data.relay.id)}">
+              ${csrfField(context.csrf)}
+              <div class="field-grid">
+                <label class="field">Relay name
+                  <input name="name" required maxlength="120" value="${escapeHtml(data.relay.name)}">
+                </label>
+                <label class="field">Relay URL
+                  <input name="url" type="url" required maxlength="500" value="${escapeHtml(data.relay.url)}" placeholder="https://relay.example.com">
+                </label>
+              </div>
+              <div class="field">
+                <span class="field-label">Credentials this relay may relay</span>
+                ${relayConnectionPicker(data.connections, selected)}
+                <span class="field-hint">Assignments are many-to-many: this relay can relay several credentials, and one credential can be relayed by several relays.</span>
+              </div>
+              <div class="form-actions">
+                <button class="button primary" type="submit">Save relay settings</button>
+              </div>
+            </form>`
+          : `<p class="muted">This relay is revoked and cannot relay credentials or be edited.</p>
+             <ul>${assignedConnections.map((connection) => `<li>${escapeHtml(connection.name)} <span class="mono subtle">${escapeHtml(connection.id)}</span></li>`).join("")}</ul>`
       }
     </section>`,
     { active: "relays" },
@@ -746,8 +890,11 @@ export function connectionDetailPage(
       subject_label: string;
       capability: string;
     }>;
+    relays: Array<{ id: string; name: string; url: string; status: string }>;
+    assignedRelayIds: string[];
   },
 ): string {
+  const assignedRelays = new Set(data.assignedRelayIds);
   const versions = data.versions
     .map(
       (version) => `<tr>
@@ -825,6 +972,30 @@ export function connectionDetailPage(
           ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Subject type</th><th>Subject</th><th>Capability</th><th></th></tr></thead><tbody>${grants}</tbody></table></div>`
           : `<div class="empty-state">No grants yet. Nobody can approve this connection until access is granted.</div>`
       }
+    </section>
+    <section class="card">
+      <div class="card-header">
+        <h2>Relays allowed to relay this connection</h2>
+        <a class="button small" href="/admin/relays">Manage relays</a>
+      </div>
+      <p class="muted">Agents can only use this credential through an active relay checked here. A connection can be assigned to multiple relays; a relay secret plus an active agent session token is still required to obtain a credential plan.</p>
+      ${
+        data.relays.length > 0
+          ? `<form method="post" action="/admin/connections/${escapeHtml(data.connection.id)}/relays">
+              ${csrfField(context.csrf)}
+              <div class="relay-connection-list">
+                ${data.relays
+                  .map(
+                    (relay) => `<label class="relay-connection-option"><input type="checkbox" name="relay" value="${escapeHtml(relay.id)}"${assignedRelays.has(relay.id) ? " checked" : ""}${relay.status !== "active" ? " disabled" : ""}> <span>${escapeHtml(relay.name)} ${relay.status !== "active" ? statusBadge(relay.status) : ""}<br><span class="mono subtle">${escapeHtml(relay.url || "no URL set")}</span></span></label>`,
+                  )
+                  .join("")}
+              </div>
+              <div class="actions">
+                <button class="button primary" type="submit">Save relay access</button>
+              </div>
+            </form>`
+          : `<div class="empty-state">No relays provisioned yet. <a href="/admin/relays">Create a relay</a> before agents can call this connection.</div>`
+      }
     </section>`,
     { active: "connections" },
   );
@@ -854,6 +1025,7 @@ export interface AccessPageData {
     capability: string;
   }>;
   connections: Array<{ id: string; name: string; capabilities: CapabilityMap }>;
+  relays: Array<{ id: string; name: string; url: string }>;
 }
 
 export function accessPage(context: PageContext, data: AccessPageData): string {
@@ -941,6 +1113,19 @@ export function accessPage(context: PageContext, data: AccessPageData): string {
         ${csrfField(context.csrf)}
         <label class="field">Subject <select name="subject" required>${subjectOptions}</select></label>
         <label class="field">Connection / capability <select name="resource" required>${capabilityOptions}</select></label>
+        <div class="field">
+          <span class="field-label">Also allow relays for this connection</span>
+          ${
+            data.relays.length > 0
+              ? `<div class="relay-connection-list">${data.relays
+                  .map(
+                    (relay) => `<label class="relay-connection-option"><input type="checkbox" name="relay" value="${escapeHtml(relay.id)}"> <span>${escapeHtml(relay.name)}<br><span class="mono subtle">${escapeHtml(relay.url || "no URL set")}</span></span></label>`,
+                  )
+                  .join("")}</div>
+                 <span class="field-hint">Optional. Adds these relays to the selected connection's relay allowlist (relay access is per connection, not per user or group); existing relay assignments are kept.</span>`
+              : `<span class="subtle">No active relays yet. Create one under Relays first.</span>`
+          }
+        </div>
         <div class="field field-submit"><button class="button primary" type="submit">Grant access</button></div>
       </form>
       ${

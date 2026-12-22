@@ -39,6 +39,49 @@ function relayUrl() {
   return (process.env.GRANT_RELAY_URL || DEFAULT_RELAY_URL).replace(/\\/+$/, "");
 }
 
+function normalizeRelayBase(value) {
+  return String(value || "").replace(/\\/+$/, "");
+}
+
+async function catalogRelaysFor(connection) {
+  const state = loadState();
+  const catalogToken = (process.env.GRANT_CATALOG_TOKEN || state.catalogToken || "").trim();
+  if (!catalogToken) return null;
+  try {
+    const res = await fetch(\`\${vaultUrl()}/v1/catalog\`, {
+      headers: { Authorization: \`Bearer \${catalogToken}\` },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const entry = (data.connections || []).find((item) => item && item.id === connection);
+    if (!entry) return null;
+    return Array.isArray(entry.relays)
+      ? entry.relays.filter((relay) => relay && typeof relay.url === "string" && relay.url)
+      : [];
+  } catch {
+    return null;
+  }
+}
+
+async function relayUrlFor(connection, flags = {}) {
+  const requested = typeof flags.relay === "string" ? flags.relay.trim() : "";
+  const relays = await catalogRelaysFor(connection);
+  if (requested) {
+    if (relays && relays.length > 0) {
+      const match = relays.find((relay) => relay.name === requested || relay.url === requested || relay.id === requested);
+      if (match) return normalizeRelayBase(match.url);
+      die(\`Relay "\${requested}" is not allowed for connection "\${connection}". Allowed relays: \${relays.map((r) => r.name + " (" + r.url + ")").join(", ")}\`);
+    }
+    return normalizeRelayBase(requested);
+  }
+  if (process.env.GRANT_RELAY_URL) return normalizeRelayBase(process.env.GRANT_RELAY_URL);
+  if (relays && relays.length > 0) return normalizeRelayBase(relays[0].url);
+  if (relays && relays.length === 0) {
+    die(\`No active relay is assigned to connection "\${connection}". Ask a Claimcheck admin to assign one in Admin → Relays.\`);
+  }
+  return relayUrl();
+}
+
 function statePath() {
   const host = new URL(vaultUrl()).hostname.replace(/[^a-z0-9.-]/gi, "_");
   return path.join(os.homedir(), ".config", "claimcheck", \`\${host}.json\`);
@@ -133,25 +176,30 @@ Commands:
       Wait for a pending request started with --no-wait (via ?wait=55 long-poll
       for grants or 2s polling for logins) and save the token automatically.
 
-  proxy <connection> <path> [-X METHOD] [-H "Key: Value"] [-d BODY]
-      (alias: http) Call an HTTP connection through \${relayUrl()} using the
-      active vs_... session token.
+  proxy <connection> <path> [-X METHOD] [-H "Key: Value"] [-d BODY] [--relay NAME|URL]
+      (alias: http) Call an HTTP connection through a relay listed for it in
+      /v1/catalog, using the active vs_... session token.
 
-  sql <connection> "<SQL>" [--max-rows 1000]
-      Run SQL against a Postgres connection through \${relayUrl()}.
+  sql <connection> "<SQL>" [--max-rows 1000] [--relay NAME|URL]
+      Run SQL against a Postgres connection through its allowed relay.
 
-  connect <connection> [--port 5433] [--no-tls] [--revoke-after]
+  connect <connection> [--port 5433] [--no-tls] [--revoke-after] [--relay NAME|URL]
       Open a loopback-only Postgres wire tunnel for a Postgres connection.
-      Each local client connection is forwarded over WSS through \${relayUrl()}
-      using the active vs_... session token. Local self-signed TLS is enabled
-      by default (sslmode=require); pass --no-tls for plain local TCP.
+      Each local client connection is forwarded over WSS through an allowed
+      relay using the active vs_... session token. Local self-signed TLS is
+      enabled by default (sslmode=require); pass --no-tls for plain local TCP.
 
   wrangler <connection> [--revoke-after] -- <wrangler args...>
-      Run Wrangler through \${relayUrl()} (handles asset upload JWTs).
+      Run Wrangler through the connection's allowed relay (handles asset upload JWTs).
 
   run <connection> [--revoke-after] -- <command ...>
-      Run any command with GRANT_SESSION_TOKEN and GRANT_RELAY_BASE set in env.
-      Keeps the session alive by default; pass --revoke-after to revoke on exit.
+      Run any command with GRANT_SESSION_TOKEN and GRANT_RELAY_BASE set in env,
+      using the connection's allowed relay. Keeps the session alive by default;
+      pass --revoke-after to revoke on exit.
+
+  A connection's allowed relays are published in GET /v1/catalog under
+  connections[].relays (and deduplicated in top-level relays[]). Use
+  GRANT_RELAY_URL only to override the catalog-selected relay.
 
   whoami
       Validate the saved va_... catalog token against GET /v1/whoami and
@@ -461,7 +509,8 @@ async function cmdProxy(args) {
       headers["Content-Type"] = "application/json";
     }
   }
-  const res = await fetch(\`\${relayUrl()}/v1/http/\${encodeURIComponent(connection)}\${cleanPath}\`, {
+  const relayBase = await relayUrlFor(connection, flags);
+  const res = await fetch(\`\${relayBase}/v1/http/\${encodeURIComponent(connection)}\${cleanPath}\`, {
     method,
     headers,
     body,
@@ -481,7 +530,8 @@ async function cmdSql(args) {
   const token = requireSession();
   const payload = { sql };
   if (flags["max-rows"]) payload.maxRows = Number(flags["max-rows"]);
-  const res = await fetch(\`\${relayUrl()}/v1/sql/\${encodeURIComponent(connection)}/query\`, {
+  const relayBase = await relayUrlFor(connection, flags);
+  const res = await fetch(\`\${relayBase}/v1/sql/\${encodeURIComponent(connection)}/query\`, {
     method: "POST",
     headers: { "X-Vault-Session": token, "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -491,8 +541,8 @@ async function cmdSql(args) {
   if (!res.ok) process.exit(1);
 }
 
-function wsBaseUrl() {
-  const base = relayUrl();
+function wsBaseUrl(relayBase) {
+  const base = normalizeRelayBase(relayBase);
   if (base.startsWith("https://")) return "wss://" + base.slice(8);
   if (base.startsWith("http://")) return "ws://" + base.slice(7);
   return base;
@@ -613,6 +663,7 @@ async function cmdConnect(args) {
   const connection = positional[0];
   if (!connection) die("Usage: grant connect <connection> [--port 5433] [--no-tls] [--revoke-after]");
   const token = requireSession();
+  const relayBase = await relayUrlFor(connection, flags);
   const port = flags.port !== undefined ? Number(flags.port) : 5433;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     die("--port must be an integer between 0 and 65535");
@@ -651,7 +702,7 @@ async function cmdConnect(args) {
         }
       }
 
-      const wsUrl = wsBaseUrl() + "/v1/pg/" + encodeURIComponent(connection);
+      const wsUrl = wsBaseUrl(relayBase) + "/v1/pg/" + encodeURIComponent(connection);
       const ws = new WebSocket(wsUrl);
       ws.binaryType = "arraybuffer";
       tunnels.add(ws);
@@ -756,7 +807,7 @@ async function cmdConnect(args) {
   const scheme = localTls ? "require" : "disable";
   const connUrl = "postgresql://claimcheck@127.0.0.1:" + actualPort + "/postgres?sslmode=" + scheme;
   console.log("Postgres tunnel listening on 127.0.0.1:" + actualPort + " (local TLS: " + (localTls ? "self-signed" : "disabled") + ")");
-  console.log("Relay: " + wsBaseUrl() + "/v1/pg/" + encodeURIComponent(connection));
+  console.log("Relay: " + wsBaseUrl(relayBase) + "/v1/pg/" + encodeURIComponent(connection));
   console.log("");
   console.log("  psql \\"" + connUrl + "\\"");
   console.log("  DATABASE_URL=\\"" + connUrl + "\\"");
@@ -795,6 +846,7 @@ async function cmdWrangler(args) {
   const wranglerArgs = flags["--"] || positional.slice(1);
   if (!connection || wranglerArgs.length === 0) die("Usage: grant wrangler <connection> -- <wrangler args...>");
   const token = requireSession();
+  const relayBase = await relayUrlFor(connection, flags);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -804,7 +856,7 @@ async function cmdWrangler(args) {
       const rawUrl = req.url || "/";
       const stripped = rawUrl.startsWith("/client/v4") ? rawUrl.slice("/client/v4".length) || "/" : rawUrl;
       const isAssetUpload = stripped.includes("/workers/assets/upload");
-      const target = \`\${relayUrl()}/v1/http/\${encodeURIComponent(connection)}\${stripped}\`;
+      const target = \`\${relayBase}/v1/http/\${encodeURIComponent(connection)}\${stripped}\`;
       const headers = {};
       for (const [k, v] of Object.entries(req.headers)) {
         const lower = k.toLowerCase();
@@ -860,14 +912,15 @@ async function cmdRun(args) {
     die("Usage: grant run <connection> [--revoke-after] -- <command ...>");
   }
   const token = requireSession();
+  const relayBase = await relayUrlFor(connection, flags);
   const [bin, ...binArgs] = cmdArgs;
   const child = spawn(bin, binArgs, {
     stdio: "inherit",
     env: {
       ...process.env,
       GRANT_SESSION_TOKEN: token,
-      GRANT_RELAY_BASE: \`\${relayUrl()}/v1/http/\${encodeURIComponent(connection)}\`,
-      GRANT_SQL_URL: \`\${relayUrl()}/v1/sql/\${encodeURIComponent(connection)}/query\`,
+      GRANT_RELAY_BASE: \`\${relayBase}/v1/http/\${encodeURIComponent(connection)}\`,
+      GRANT_SQL_URL: \`\${relayBase}/v1/sql/\${encodeURIComponent(connection)}/query\`,
     },
   });
   child.on("exit", async (code, signal) => {

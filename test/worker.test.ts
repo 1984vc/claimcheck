@@ -7,6 +7,7 @@ import passkeysSql from "../migrations/0002_passkeys.sql?raw";
 import passkeyManageSql from "../migrations/0003_passkey_manage.sql?raw";
 import agentTokensSql from "../migrations/0004_agent_tokens.sql?raw";
 import relaysSql from "../migrations/0005_relays.sql?raw";
+import relayRoutingSql from "../migrations/0006_relay_routing.sql?raw";
 import { recordAad } from "../src/shared/aad";
 import { sealToPublicKey } from "../src/crypto/hpke";
 import type { SealedEnvelope, SealedHttpBody, SealedPostgresBody } from "../src/shared/types";
@@ -31,6 +32,7 @@ async function appFetch(url: string, init?: RequestInit): Promise<Response> {
 
 async function resetDb(): Promise<void> {
   await testEnv.DB.exec(`
+    DROP TABLE IF EXISTS relay_connections;
     DROP TABLE IF EXISTS relays;
     DROP TABLE IF EXISTS agent_tokens;
     DROP TABLE IF EXISTS agent_login_requests;
@@ -47,7 +49,7 @@ async function resetDb(): Promise<void> {
     DROP TABLE IF EXISTS users;
     DROP TABLE IF EXISTS settings;
   `);
-  const statements = `${schemaSql}\n${passkeysSql}\n${passkeyManageSql}\n${agentTokensSql}\n${relaysSql}`
+  const statements = `${schemaSql}\n${passkeysSql}\n${passkeyManageSql}\n${agentTokensSql}\n${relaysSql}\n${relayRoutingSql}`
     .replace(/--.*$/gm, "")
     .split(";")
     .map((statement) => statement.trim())
@@ -76,13 +78,20 @@ async function getAdminCsrf(): Promise<{ token: string; cookie: string }> {
   return { token: csrfFromHtml(html), cookie: cookie.cookie };
 }
 
-async function provisionRelay(name: string): Promise<{ id: string; token: string; html: string }> {
+async function provisionRelay(
+  name: string,
+  options: { url?: string; connectionIds?: string[] } = {},
+): Promise<{ id: string; token: string; html: string }> {
   const csrf = await getAdminCsrf();
-  const response = await humanFormPost("/admin/relays", ADMIN, csrf.token, csrf.cookie, { name });
+  const response = await humanFormPost("/admin/relays", ADMIN, csrf.token, csrf.cookie, {
+    name,
+    url: options.url ?? "https://relay.example.test",
+    ...(options.connectionIds ? { connection: options.connectionIds } : {}),
+  });
   expect(response.status).toBe(200);
   const html = await response.text();
   const token = /<input id="relay-secret-value"[^>]*value="([^"]+)"/.exec(html)?.[1];
-  const id = /Relay ID <span class="mono">([0-9a-f-]{36})<\/span>/.exec(html)?.[1];
+  const id = token?.startsWith("vr_") ? token.slice(3, 39) : undefined;
   if (!token || !id) throw new Error("relay provision response did not contain token/id");
   return { id, token, html };
 }
@@ -479,7 +488,14 @@ describe("claimcheck end-to-end", () => {
     expect(beforeGrantJson.empty).toBe(true);
     expect(beforeGrantJson.emptyReason).toBe("no_permitted_connections");
 
-    // Grant read only; write must not appear in catalog.
+    // Grant read only; write must not appear in catalog. The relay URL and
+    // credential assignment are published with the connection.
+    const relay = await provisionRelay("github-relay", {
+      url: "https://relay-github.example.test",
+      connectionIds: ["github-read"],
+    });
+    expect(relay.html).toContain("https://relay-github.example.test");
+    expect(relay.html).toContain("github-read");
     expect((await grant("github-read", "read")).status).toBe(303);
     const catalog = await appFetch(`${VAULT}/v1/catalog`, {
       headers: { authorization: `Bearer ${vaToken}` },
@@ -488,7 +504,13 @@ describe("claimcheck end-to-end", () => {
     const text = await catalog.text();
     expect(text).not.toContain("ghp_super_secret_value");
     const parsed = JSON.parse(text) as {
-      connections: Array<{ id: string; basePath?: string; capabilities: Record<string, unknown> }>;
+      relays?: Array<{ id: string; name: string; url: string }>;
+      connections: Array<{
+        id: string;
+        basePath?: string;
+        capabilities: Record<string, unknown>;
+        relays?: Array<{ id: string; name: string; url: string }>;
+      }>;
     };
     expect(parsed).toMatchObject({
       connections: [
@@ -501,6 +523,20 @@ describe("claimcheck end-to-end", () => {
           capabilities: {
             read: { methods: ["GET", "HEAD", "OPTIONS"], risk: "read" },
           },
+          relays: [
+            {
+              id: relay.id,
+              name: "github-relay",
+              url: "https://relay-github.example.test",
+            },
+          ],
+        },
+      ],
+      relays: [
+        {
+          id: relay.id,
+          name: "github-relay",
+          url: "https://relay-github.example.test",
         },
       ],
     });
@@ -645,7 +681,7 @@ describe("claimcheck end-to-end", () => {
     const { response: approved } = await approve(created.requestId, created.code, ["github-read:read"]);
     expect(approved.status, await approved.text()).toBe(200);
     const token = await exchangeToken(created.requestId, created.pollToken);
-    const relay = await provisionRelay("test-relay");
+    const relay = await provisionRelay("test-relay", { connectionIds: ["github-read"] });
 
     // The vault stores only a hash of the per-relay token.
     const relayRow = await testEnv.DB.prepare("SELECT secret_hash FROM relays WHERE id = ?")
@@ -688,6 +724,75 @@ describe("claimcheck end-to-end", () => {
         url: "https://api.example.test/repos/acme/site?state=open",
         headers: { Authorization: "Bearer ghp_initial_secret" },
       },
+    });
+
+    // A second relay with no assignment for this connection cannot redeem even
+    // the same active session token.
+    const otherRelay = await provisionRelay("other-relay", { connectionIds: [] });
+    const notAssigned = await post({ "x-vault-relay-token": otherRelay.token });
+    expect(notAssigned.status).toBe(200);
+    expect(await notAssigned.json()).toEqual({ allow: false, reason: "relay_not_allowed" });
+
+    // Admin editing can assign and unassign credentials many-to-many.
+    const editCsrf = await getAdminCsrf();
+    const assigned = await humanFormPost(`/admin/relays/${otherRelay.id}`, ADMIN, editCsrf.token, editCsrf.cookie, {
+      name: "other-relay",
+      url: "https://relay-other.example.test",
+      connection: ["github-read"],
+    });
+    expect(assigned.status).toBe(303);
+    expect(await (await post({ "x-vault-relay-token": otherRelay.token })).json()).toMatchObject({ allow: true });
+
+    const editCsrf2 = await getAdminCsrf();
+    const unassigned = await humanFormPost(`/admin/relays/${otherRelay.id}`, ADMIN, editCsrf2.token, editCsrf2.cookie, {
+      name: "other-relay",
+      url: "https://relay-other.example.test",
+    });
+    expect(unassigned.status).toBe(303);
+    expect(await (await post({ "x-vault-relay-token": otherRelay.token })).json()).toEqual({
+      allow: false,
+      reason: "relay_not_allowed",
+    });
+
+    const detail = await appFetch(`${VAULT}/admin/relays/${relay.id}`, { headers: { "x-dev-email": ADMIN } });
+    expect(detail.status).toBe(200);
+    const detailHtml = await detail.text();
+    expect(detailHtml).toContain("https://relay.example.test");
+    expect(detailHtml).toContain("github-read");
+
+    // The connections/access UI can also grant a connection to a relay.
+    const adminUser = await testEnv.DB.prepare("SELECT id FROM users WHERE email = ?")
+      .bind(ADMIN)
+      .first<{ id: string }>();
+    expect(adminUser?.id).toBeTruthy();
+    const accessPage = await appFetch(`${VAULT}/admin/access`, { headers: { "x-dev-email": ADMIN } });
+    expect(accessPage.status).toBe(200);
+    const accessHtml = await accessPage.text();
+    expect(accessHtml).toContain("Also allow relays for this connection");
+    const accessCsrf = await getAdminCsrf();
+    const accessGrant = await humanFormPost("/admin/access", ADMIN, accessCsrf.token, accessCsrf.cookie, {
+      subject: `user:${adminUser!.id}`,
+      resource: "github-read:read",
+      relay: [otherRelay.id],
+    });
+    expect(accessGrant.status).toBe(303);
+    expect(await (await post({ "x-vault-relay-token": otherRelay.token })).json()).toMatchObject({ allow: true });
+
+    const connectionPage = await appFetch(`${VAULT}/admin/connections/github-read`, {
+      headers: { "x-dev-email": ADMIN },
+    });
+    expect(connectionPage.status).toBe(200);
+    const connectionHtml = await connectionPage.text();
+    expect(connectionHtml).toContain("Relays allowed to relay this connection");
+    expect(connectionHtml).toContain("other-relay");
+    const connectionCsrf = await getAdminCsrf();
+    const removeRelays = await humanFormPost("/admin/connections/github-read/relays", ADMIN, connectionCsrf.token, connectionCsrf.cookie, {
+      relay: [relay.id],
+    });
+    expect(removeRelays.status).toBe(303);
+    expect(await (await post({ "x-vault-relay-token": otherRelay.token })).json()).toEqual({
+      allow: false,
+      reason: "relay_not_allowed",
     });
 
     const denied = await post(
@@ -752,7 +857,7 @@ describe("claimcheck end-to-end", () => {
     const { response: approved } = await approve(created.requestId, created.code, ["prod-db:write"]);
     expect(approved.status, await approved.text()).toBe(200);
     const token = await exchangeToken(created.requestId, created.pollToken);
-    const relay = await provisionRelay("postgres-relay");
+    const relay = await provisionRelay("postgres-relay", { connectionIds: ["prod-db"] });
 
     const plan = await authorizeRequest(testEnv, {
       sessionToken: token,

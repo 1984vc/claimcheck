@@ -193,7 +193,7 @@ The short version:
 2. Human opens loginUrl, signs in through Cloudflare Access, and authorizes
 3. GET /v1/login/:id          Bearer <pollToken> -> one-time va_... catalog token
 4. GET /v1/whoami             Bearer <va_...> -> account, token label/expiry
-5. GET /v1/catalog            Bearer <va_...> -> permitted connections + basePath hints
+5. GET /v1/catalog            Bearer <va_...> -> permitted connections, basePath hints, allowed relays + URLs
 6. POST /v1/requests          Bearer <va_...> + explicit items, reason, label?
 7. Show approveUrl; human approves in a browser (passkey if required)
 8. GET /v1/requests/:id       Bearer <pollToken> (or ?wait=55, or wsUrl) -> one-time vs_...
@@ -325,10 +325,13 @@ timeout. This endpoint is relay-only; the Cloudflare Worker returns `501`
   VM. It implements the HTTP/SQL data plane and terminates Postgres wire
   tunnels. It calls the vault's HTTP relay endpoint
   (`POST /v1/relay/authorize`) with its own per-relay secret provisioned and
-  revocable in the admin UI (`Admin → Relays`). The vault stores only the
-  secret's hash; the relay must present that secret together with the active
-  agent/machine session token. It has no Cloudflare bindings and no decryption
-  key.
+  revocable in the admin UI (`Admin → Relays`). Each relay also has a public
+  name and base URL, and is explicitly assigned the connections it may relay
+  (many-to-many: a connection can be served by multiple relays, and a relay can
+  serve multiple connections). The vault stores only the secret's hash; the
+  relay must present that secret together with the active agent/machine session
+  token, and the requested connection must be assigned to that relay. It has no
+  Cloudflare bindings and no decryption key.
 
 Cloudflare Workers cannot complete TLS to a Postgres server whose certificate
 chains to a private CA, such as Supabase's `Supabase Intermediate 2021 CA`:
@@ -382,7 +385,7 @@ GET  /v1/cli.mjs              hosted zero-dependency CLI
 GET  /health                  health + guide/catalog URLs
 ```
 
-Catalog responses include `authenticated`, `account`, `catalogScope`, `empty`,
+Catalog responses include `authenticated`, `account`, `catalogScope`, `relays` (active relays referenced by the permitted connections, each `{id,name,url}`), `connections[].relays` (the relays allowed for that credential), `empty`,
 `emptyReason`, and safe `basePath` hints, with `howTo` instructions.
 `POST /v1/requests` requires a valid `va_...` token and only permits items the
 user is permitted to approve; unauthorized and nonexistent items return the
@@ -393,7 +396,7 @@ same `400 unavailable_item` response.
 | `POST /v1/login` | public | Start a 30-day agent login flow |
 | `GET /v1/login/:id` | `pollToken` | Poll login approval and receive `va_...` |
 | `GET /v1/whoami` | `va_...` | Validate the catalog token and show expiry |
-| `GET /v1/catalog` | `va_...` | List permitted connections and capabilities |
+| `GET /v1/catalog` | `va_...` | List permitted connections, capabilities, and allowed relays (name + URL) |
 | `POST /v1/requests` | `va_...` | Request explicit `(connection, capability)` items |
 | `GET /v1/requests/:id` / `GET /v1/requests/:id/ws` | `pollToken` | Long-poll (`?wait=55`) or WebSocket delivery |
 | `POST /v1/revoke` | session token | Revoke a `vs_...` session |
@@ -577,10 +580,14 @@ The same data plane is also packaged as a standalone Go service (single static
 binary). The vault keeps the record key, D1, Durable Objects, approvals, and
 admin UI; the relay holds only the short-lived execution-plan request path.
 
-1. In the vault admin UI, open **Admin → Relays**, create a relay, and copy
-   its one-time token. The vault stores only the token's SHA-256 hash. You can
-   rotate or revoke each relay independently; no shared Worker secret is used
-   for `/v1/relay/authorize`.
+1. In the vault admin UI, open **Admin → Relays**, create a relay with its
+   public name and base URL, select the credentials it may relay, and copy its
+   one-time token. The vault stores only the token's SHA-256 hash. You can edit
+   the name, URL, and credential allowlist, and rotate or revoke each relay
+   independently; no shared Worker secret is used for `/v1/relay/authorize`.
+   Sketch: relay secrets are global per relay; a connection can be tied to
+   multiple relays. Agents discover each connection's allowed relays (name and
+   URL) from `/v1/catalog`.
 2. Run the relay with its provisioned token:
 
 ```sh
@@ -591,7 +598,9 @@ npm run build:relay && npm run relay:start
 
 `PORT` defaults to `8080`, `HOST` to `0.0.0.0`. The relay calls
 `POST ${VAULT_URL}/v1/relay/authorize` and returns only the execution plan for
-one request; it never reads D1 or the record key. Postgres wire tunnels are
+one request; it never reads D1 or the record key. Authorization requires the
+relay's own secret, the agent/machine's active session token, and an assignment
+allowing that relay to relay the requested connection. Postgres wire tunnels are
 available at `wss://<relay-host>/v1/pg/{connection}` and can be tuned with
 `PG_TUNNEL_RECHECK_MS` (default `30000`), `PG_TUNNEL_IDLE_MS` (default
 `900000`), `PG_TUNNEL_PING_MS` (default `25000`), `PG_TUNNEL_PONG_MS`
@@ -638,7 +647,7 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `VAULT_KEY_CURRENT` | Required record key JSON for `vault` and `combined`; a Worker secret or Secrets Store binding. |
 | `VAULT_KEY_PREVIOUS` | Optional old record key during rotation. |
 | `VAULT_PUBLIC_URL` / `VAULT_PUBLIC_HOST` | Public vault origin and host. |
-| `PROXY_PUBLIC_URL` / `PROXY_PUBLIC_HOST` | Public relay origin and host. |
+| `PROXY_PUBLIC_URL` / `PROXY_PUBLIC_HOST` | Default/fallback public relay origin and host. Per-relay URLs are stored in `Admin → Relays` and published in `/v1/catalog`. |
 | `BLOCKED_UPSTREAM_HOSTS` | Additional upstream hosts refused by SSRF checks. |
 | `VAULT_RELAY_TOKEN` (relay process only) | Per-relay secret provisioned in `Admin → Relays`; sent as `X-Vault-Relay-Token` to `/v1/relay/authorize` together with the agent/machine session token. |
 | `VAULT_URL` / `PORT` / `HOST` | Standalone relay settings for the vault origin and listen address. |
