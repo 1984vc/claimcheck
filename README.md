@@ -92,8 +92,6 @@ Do not use it when you need:
 
 - **A raw key or password for a client that cannot call a proxy.** Claimcheck is
   a relay, not a secret dispenser, and there is no reveal endpoint.
-- **A raw `psql` wire proxy.** Postgres connections are queried through
-  `POST /v1/sql/{connection}/query`; a wire-protocol proxy is not built yet.
 - **Proof-of-possession tokens.** `vs_...` session tokens are bearer tokens
   today. Keep TTLs short and revoke them when done.
 - **A compliance-certified audit pipeline.** Audit events are stored in D1;
@@ -282,6 +280,33 @@ database, user, password, TLS mode (`verify-full` default), TTL limits, and
 read-only SQL mode; use a least-privilege database role as the permission
 boundary.
 
+For full PostgreSQL sessions (`psql`, ORMs, `pg_dump`, transactions, extended
+query protocol, `COPY`), the standalone Node relay also exposes a WebSocket
+wire tunnel at `GET /v1/pg/{connection}` (WebSocket upgrade). The hosted CLI
+wraps it in a loopback-only local listener:
+
+```sh
+# after approving a Postgres write grant:
+grant connect my-postgres --port 5433            # local self-signed TLS by default
+psql "postgresql://claimcheck@127.0.0.1:5433/postgres?sslmode=require"
+
+# or plain local TCP:
+grant connect my-postgres --port 5433 --no-tls
+psql "postgresql://claimcheck@127.0.0.1:5433/postgres?sslmode=disable"
+```
+
+Each local client connection gets its own WSS tunnel authenticated with the
+active `vs_...` session token (sent in the first WebSocket text frame, or via
+`X-Vault-Session`). The Fly relay authorizes the connection with the vault in
+`mode: "tunnel"` using the same Postgres `write` capability, connects to
+Postgres with the sealed credentials and TLS mode, performs the upstream
+PostgreSQL authentication handshake (`SCRAM-SHA-256`, MD5, or cleartext), and
+then forwards raw protocol bytes. The database password never reaches the dev
+box. Tunnels are bound by the grant expiry, re-checked for revocation/kill
+switch every 30 seconds, and close cleanly on client disconnect or idle
+timeout. This endpoint is Node-only; the Cloudflare Worker returns `501`
+`tunnel_unsupported_on_worker`.
+
 ### Roles and host separation
 
 `VAULT_ROLE` selects one of three runtime roles; production usually runs one
@@ -297,7 +322,8 @@ boundary.
 - **Standalone Node relay**: the same data-plane code in `src/relay/server.ts`,
   running in a container or VM. It calls the vault's HTTP relay endpoint
   (`POST /v1/relay/authorize`) with the shared `VAULT_RELAY_TOKEN`. It has no
-  Cloudflare bindings and no decryption key.
+  Cloudflare bindings and no decryption key. It also terminates Postgres wire
+  tunnels at `/v1/pg/{connection}`.
 
 Cloudflare Workers cannot complete TLS to a Postgres server whose certificate
 chains to a private CA, such as Supabase's `Supabase Intermediate 2021 CA`:
@@ -368,6 +394,7 @@ same `400 unavailable_item` response.
 | `POST /v1/revoke` | session token | Revoke a `vs_...` session |
 | `GET /v1/http/:connection/*` | `vs_...` | HTTP relay with injected credential |
 | `POST /v1/sql/:connection/query` | `vs_...` | Postgres query relay |
+| `GET /v1/pg/:connection` (WebSocket) | `vs_...` | Postgres wire tunnel (Node relay only) |
 
 ### Hosted CLI
 
@@ -383,6 +410,7 @@ grant catalog --service cloudflare
 grant grant cloudflare-read:read --reason "inspect zones" --timeout 300
 grant proxy cloudflare-read /client/v4/zones
 grant sql my-postgres "select now()"
+grant connect my-postgres --port 5433
 grant wrangler cloudflare-deploy -- deploy
 grant run cloudflare-read -- env
 grant status
@@ -557,7 +585,11 @@ npm run build:relay && npm run relay:start
 
 `PORT` defaults to `8080`, `HOST` to `0.0.0.0`. The relay calls
 `POST ${VAULT_URL}/v1/relay/authorize` and returns only the execution plan for
-one request; it never reads D1 or the record key.
+one request; it never reads D1 or the record key. Postgres wire tunnels are
+available at `wss://<relay-host>/v1/pg/{connection}` and can be tuned with
+`PG_TUNNEL_RECHECK_MS` (default `30000`), `PG_TUNNEL_IDLE_MS` (default
+`900000`), `PG_TUNNEL_PING_MS` (default `25000`), `PG_TUNNEL_PONG_MS`
+(default `15000`), and `PG_TUNNEL_HANDSHAKE_MS` (default `12000`).
 
 The repository includes a multi-stage `Dockerfile` and `fly.toml`. On Fly.io:
 
@@ -603,6 +635,7 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `BLOCKED_UPSTREAM_HOSTS` | Additional upstream hosts refused by SSRF checks. |
 | `VAULT_RELAY_TOKEN` | Shared secret for standalone relays (`/v1/relay/authorize` on the vault and `VAULT_RELAY_TOKEN` on the relay). |
 | `VAULT_URL` / `PORT` / `HOST` | Standalone relay settings for the vault origin and listen address. |
+| `PG_TUNNEL_*` | Standalone Node relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`). |
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | Cloudflare Access team domain and application audience tag. Required in production. |
 | `ADMIN_EMAILS` / `ADMIN_SUBS` | Admin allowlist for `/admin`; separate from ACLs. |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` | WebAuthn relying party; derived from `VAULT_PUBLIC_URL` when omitted. |
@@ -637,8 +670,8 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 > An upstream that echoes request headers can reflect its own injected
 > credential to the caller. Only bind credentials to trusted origins.
 
-Not yet built: Cloudflare Queues-based audit shipping, proof-of-possession
-tokens, and a raw `psql` wire proxy.
+Not yet built: Cloudflare Queues-based audit shipping and proof-of-possession
+tokens.
 
 See [SECURITY.md](./SECURITY.md) for reporting and security scope.
 
@@ -655,7 +688,7 @@ src/
   passkeys.ts          passkey storage/challenges + WebAuthn ceremonies
   proxy.ts             data-plane HTTP gateway + SQL auth/target handling
   sql.ts               Postgres query execution for the /v1/sql endpoint
-  relay/               standalone Node relay server + HTTP vault client
+  relay/               standalone Node relay, HTTP vault client, Postgres wire tunnel
   guide.ts             public agent guide (text, HTML, JSON)
   cli.ts               hosted agent CLI
   vault/
@@ -694,6 +727,7 @@ To read the code, start with these files in order:
 
 ```sh
 npm test                  # unit, WebAuthn, Access JWT, and end-to-end tests
+npm run test:relay        # standalone Node relay + Postgres wire tunnel tests
 npm run typecheck         # TypeScript checks
 npm run build:client      # bundle the browser UI into public/assets/app.js
 npm run dev               # local Wrangler dev on http://localhost:8787

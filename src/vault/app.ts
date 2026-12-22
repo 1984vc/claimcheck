@@ -634,7 +634,7 @@ export function createVaultApp(): Hono<AppEnv> {
       method: typeof input.method === "string" ? input.method : "",
       rawPath: typeof input.rawPath === "string" ? input.rawPath : "",
       rawQuery: typeof input.rawQuery === "string" ? input.rawQuery : "",
-      mode: input.mode === "sql" ? "sql" : "http",
+      mode: input.mode === "sql" ? "sql" : input.mode === "tunnel" ? "tunnel" : "http",
     });
     return jsonResponse(result);
   });

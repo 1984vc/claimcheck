@@ -177,6 +177,8 @@ export interface SqlPlan {
   sslMode: PostgresSslMode;
   maxBodyBytes: number;
   timeoutMs: number;
+  /** Unix ms when the backing grant expires (present for tunnel-mode plans). */
+  expiresAt?: number;
 }
 
 export type ExecutionPlan = ExecutePlan | SqlPlan;
@@ -187,7 +189,7 @@ export type AuthorizeInput = {
   method: string;
   rawPath: string;
   rawQuery: string;
-  mode?: "http" | "sql";
+  mode?: "http" | "sql" | "tunnel";
 };
 
 export type AuthorizeResult =

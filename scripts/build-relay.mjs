@@ -9,7 +9,7 @@ await build({
   platform: "node",
   format: "cjs",
   target: "node22",
-  external: ["pg-native"],
+  external: ["pg-native", "bufferutil", "utf-8-validate"],
   sourcemap: false,
   minify: false,
   legalComments: "none",

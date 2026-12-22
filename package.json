@@ -12,6 +12,7 @@
     "deploy": "npm run build:client && wrangler deploy -c wrangler.jsonc",
     "typecheck": "tsc --noEmit",
     "test": "npm run build:client && vitest run",
+    "test:relay": "npm run build:relay && node --test test/relay/*.test.mjs",
     "test:watch": "vitest",
     "keygen": "node scripts/keygen.mjs"
   },
@@ -20,6 +21,7 @@
     "@hpke/dhkem-x25519": "^1.8.1",
     "hono": "^5.0.3",
     "pg": "^8.23.1",
+    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -27,6 +29,7 @@
     "@cloudflare/workers-types": "^5.20261214.1",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",

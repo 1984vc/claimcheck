@@ -647,6 +647,13 @@ describe("claimcheck end-to-end", () => {
     );
     expect(denied.status).toBe(200);
     expect(await denied.json()).toEqual({ allow: false, reason: "invalid_path" });
+
+    const tunnelMismatch = await post(
+      { "x-vault-relay-token": "test-relay-token" },
+      { ...payload, mode: "tunnel" },
+    );
+    expect(tunnelMismatch.status).toBe(200);
+    expect(await tunnelMismatch.json()).toEqual({ allow: false, reason: "kind_mismatch" });
   });
 
   it("creates a sealed postgres connection with one write capability and authorizes SQL plans", async () => {
@@ -705,6 +712,34 @@ describe("claimcheck end-to-end", () => {
       },
     });
     if (plan.allow) expect(plan.plan).not.toHaveProperty("readOnly");
+
+    const tunnelPlan = await appFetch(`${VAULT}/v1/relay/authorize`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-vault-relay-token": "test-relay-token" },
+      body: JSON.stringify({
+        sessionToken: token,
+        connection: "prod-db",
+        method: "POST",
+        rawPath: "/tunnel",
+        rawQuery: "",
+        mode: "tunnel",
+      }),
+    });
+    expect(tunnelPlan.status).toBe(200);
+    const tunnelBody = (await tunnelPlan.json()) as {
+      allow: boolean;
+      plan?: { kind: string; connectionId: string; expiresAt?: number; password?: string };
+    };
+    expect(tunnelBody).toMatchObject({
+      allow: true,
+      plan: { kind: "postgres", connectionId: "prod-db" },
+    });
+    expect(typeof tunnelBody.plan?.expiresAt).toBe("number");
+    expect(tunnelBody.plan!.expiresAt!).toBeGreaterThan(Date.now());
+
+    const workerTunnel = await proxyFetch(token, "/v1/pg/prod-db");
+    expect(workerTunnel.status).toBe(501);
+    expect(await workerTunnel.text()).toContain("tunnel_unsupported_on_worker");
 
     // Missing session gets rejected by the SQL endpoint.
     const noSession = await appFetch(`${PROXY}/v1/sql/prod-db/query`, {

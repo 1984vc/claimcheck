@@ -5,9 +5,18 @@ import type { Env } from "../env";
 import { sanitizeErrorMessage } from "../shared/headers";
 import { handleProxyRequest } from "../proxy";
 import { HttpVaultRpc } from "./vault-client";
+import { createPgTunnelController, type PgTunnelController, type PgTunnelOptions } from "./pg-tunnel";
 
 function envString(name: string): string {
   return (process.env[name] ?? "").trim();
+}
+
+function envInt(name: string): number | undefined {
+  const raw = envString(name);
+  if (!raw) return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return Math.floor(value);
 }
 
 function requestUrl(req: http.IncomingMessage, fallbackHost: string): string {
@@ -54,20 +63,27 @@ async function sendResponse(res: http.ServerResponse, response: Response): Promi
   await pipeline(Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]), res);
 }
 
+export interface RelayServer extends http.Server {
+  pgTunnel: PgTunnelController;
+}
+
 export function createRelayServer(options: {
   vaultUrl: string;
   relayToken: string;
   port: number;
   host?: string;
-}): http.Server {
+  tunnel?: Omit<Partial<PgTunnelOptions>, "vault">;
+}): RelayServer {
+  const vault = new HttpVaultRpc(options.vaultUrl, options.relayToken);
   const env = {
     VAULT_ROLE: "proxy",
     VAULT_PUBLIC_URL: options.vaultUrl,
-    VAULT: new HttpVaultRpc(options.vaultUrl, options.relayToken),
+    VAULT: vault,
   } as unknown as Env;
   const fallbackHost = `127.0.0.1:${options.port}`;
+  const pgTunnel = createPgTunnelController({ ...options.tunnel, vault });
 
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     void (async () => {
       try {
         const url = requestUrl(req, fallbackHost);
@@ -87,6 +103,12 @@ export function createRelayServer(options: {
       }
     })();
   });
+
+  server.on("upgrade", (req, socket, head) => {
+    pgTunnel.handleUpgrade(req, socket, head);
+  });
+
+  return Object.assign(server, { pgTunnel });
 }
 
 function main(): void {
@@ -107,12 +129,27 @@ function main(): void {
     process.exit(1);
   }
 
-  const server = createRelayServer({ vaultUrl, relayToken, port, host });
+  const server = createRelayServer({
+    vaultUrl,
+    relayToken,
+    port,
+    host,
+    tunnel: {
+      recheckIntervalMs: envInt("PG_TUNNEL_RECHECK_MS"),
+      idleTimeoutMs: envInt("PG_TUNNEL_IDLE_MS"),
+      pingIntervalMs: envInt("PG_TUNNEL_PING_MS"),
+      pongTimeoutMs: envInt("PG_TUNNEL_PONG_MS"),
+      handshakeTimeoutMs: envInt("PG_TUNNEL_HANDSHAKE_MS"),
+    },
+  });
   server.listen(port, host, () => {
     console.log(`[relay] listening on ${host}:${port}; vault=${vaultUrl}`);
   });
   const shutdown = () => {
+    server.pgTunnel.closeAll();
     server.close(() => process.exit(0));
+    const fallback = setTimeout(() => process.exit(0), 2000);
+    fallback.unref();
   };
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);

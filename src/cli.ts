@@ -13,6 +13,7 @@ export function renderCliScript(vaultBaseUrl: string, relayBaseUrl: string): str
  *   grant grant <connection>:<capability> --reason "why"
  *   grant proxy <connection> /path [-X POST -d '{}']
  *   grant sql <connection> "SELECT now()"
+ *   grant connect <connection> [--port 5433] [--no-tls] [--revoke-after]
  *   grant wrangler <connection> -- deploy
  *   grant whoami
  *   grant status
@@ -22,7 +23,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
-import { spawn } from "node:child_process";
+import net from "node:net";
+import tls from "node:tls";
+import crypto from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
 
 const DEFAULT_VAULT_URL = ${JSON.stringify(vault)};
 const DEFAULT_RELAY_URL = ${JSON.stringify(relay)};
@@ -135,6 +139,12 @@ Commands:
 
   sql <connection> "<SQL>" [--max-rows 1000]
       Run SQL against a Postgres connection through \${relayUrl()}.
+
+  connect <connection> [--port 5433] [--no-tls] [--revoke-after]
+      Open a loopback-only Postgres wire tunnel for a Postgres connection.
+      Each local client connection is forwarded over WSS through \${relayUrl()}
+      using the active vs_... session token. Local self-signed TLS is enabled
+      by default (sslmode=require); pass --no-tls for plain local TCP.
 
   wrangler <connection> [--revoke-after] -- <wrangler args...>
       Run Wrangler through \${relayUrl()} (handles asset upload JWTs).
@@ -481,6 +491,304 @@ async function cmdSql(args) {
   if (!res.ok) process.exit(1);
 }
 
+function wsBaseUrl() {
+  const base = relayUrl();
+  if (base.startsWith("https://")) return "wss://" + base.slice(8);
+  if (base.startsWith("http://")) return "ws://" + base.slice(7);
+  return base;
+}
+
+function ensureLocalTls() {
+  const dir = path.dirname(statePath());
+  const keyPath = path.join(dir, "tunnel-key.pem");
+  const certPath = path.join(dir, "tunnel-cert.pem");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  function loadValid() {
+    try {
+      const key = fs.readFileSync(keyPath, "utf8");
+      const cert = fs.readFileSync(certPath, "utf8");
+      const x509 = new crypto.X509Certificate(cert);
+      const privateKey = crypto.createPrivateKey(key);
+      if (!x509.checkPrivateKey(privateKey)) return null;
+      if (new Date(x509.validTo).getTime() - Date.now() < 24 * 3600 * 1000) return null;
+      return { key, cert, keyPath, certPath };
+    } catch {
+      return null;
+    }
+  }
+  let loaded = loadValid();
+  if (!loaded) {
+    try {
+      execFileSync(
+        "openssl",
+        [
+          "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+          "-nodes", "-days", "365", "-subj", "/CN=127.0.0.1",
+          "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+          "-keyout", keyPath, "-out", certPath,
+        ],
+        { stdio: "ignore" },
+      );
+      fs.chmodSync(keyPath, 0o600);
+      fs.chmodSync(certPath, 0o644);
+      loaded = loadValid();
+    } catch {
+      loaded = null;
+    }
+  }
+  return loaded;
+}
+
+function readInitialBytes(socket, n, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    let buf = Buffer.alloc(0);
+    let settled = false;
+    const timer = setTimeout(() => done(new Error("timed out reading PostgreSQL startup")), timeoutMs);
+    function cleanup() {
+      clearTimeout(timer);
+      socket.off("data", onData);
+      socket.off("end", onEnd);
+      socket.off("error", onError);
+    }
+    function done(err, value) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(value);
+    }
+    function onData(chunk) {
+      buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+      if (buf.length >= n) {
+        socket.pause();
+        done(null, buf);
+      }
+    }
+    function onEnd() {
+      done(new Error("connection closed before PostgreSQL startup"));
+    }
+    function onError(err) {
+      done(err);
+    }
+    socket.on("data", onData);
+    socket.on("end", onEnd);
+    socket.on("error", onError);
+  });
+}
+
+function upgradeLocalTls(socket, tlsConfig) {
+  return new Promise((resolve, reject) => {
+    const tlsSocket = new tls.TLSSocket(socket, {
+      isServer: true,
+      key: tlsConfig.key,
+      cert: tlsConfig.cert,
+    });
+    const timer = setTimeout(() => {
+      tlsSocket.destroy();
+      reject(new Error("local TLS handshake timed out"));
+    }, 5000);
+    function cleanup() {
+      clearTimeout(timer);
+      tlsSocket.off("secure", onSecure);
+      tlsSocket.off("error", onError);
+    }
+    function onSecure() {
+      tlsSocket.pause();
+      cleanup();
+      resolve(tlsSocket);
+    }
+    function onError(err) {
+      cleanup();
+      tlsSocket.destroy();
+      reject(err);
+    }
+    tlsSocket.once("secure", onSecure);
+    tlsSocket.once("error", onError);
+    tlsSocket.resume();
+  });
+}
+
+async function cmdConnect(args) {
+  const { positional, flags } = parseFlags(args);
+  const connection = positional[0];
+  if (!connection) die("Usage: grant connect <connection> [--port 5433] [--no-tls] [--revoke-after]");
+  const token = requireSession();
+  const port = flags.port !== undefined ? Number(flags.port) : 5433;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    die("--port must be an integer between 0 and 65535");
+  }
+
+  let localTls = null;
+  if (!flags["no-tls"]) {
+    localTls = ensureLocalTls();
+    if (!localTls) {
+      console.error("[grant connect] openssl unavailable; continuing without local TLS (use sslmode=disable)");
+    }
+  }
+
+  const sockets = new Set();
+  const tunnels = new Set();
+
+  async function handleLocalConnection(clientSocket) {
+    sockets.add(clientSocket);
+    clientSocket.once("close", () => sockets.delete(clientSocket));
+    clientSocket.on("error", () => {});
+    try {
+      const first = await readInitialBytes(clientSocket, 8, 5000);
+      let stream = clientSocket;
+      let prefix = first;
+      const isSslRequest = first.length >= 8 && first.readInt32BE(0) === 8 && first.readInt32BE(4) === 80877103;
+      if (isSslRequest) {
+        if (localTls) {
+          clientSocket.write("S");
+          stream = await upgradeLocalTls(clientSocket, localTls);
+          sockets.add(stream);
+          stream.once("close", () => sockets.delete(stream));
+          prefix = Buffer.alloc(0);
+        } else {
+          clientSocket.write("N");
+          prefix = Buffer.alloc(0);
+        }
+      }
+
+      const wsUrl = wsBaseUrl() + "/v1/pg/" + encodeURIComponent(connection);
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      tunnels.add(ws);
+      let ready = false;
+      let finished = false;
+
+      function finishTunnel(sendClose = true) {
+        if (finished) return;
+        finished = true;
+        tunnels.delete(ws);
+        try {
+          if (sendClose && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+            ws.close(1000);
+          }
+        } catch {}
+        try {
+          stream.destroy();
+        } catch {}
+      }
+
+      stream.once("close", () => {
+        if (!finished) {
+          finished = true;
+          tunnels.delete(ws);
+          try {
+            ws.close(1000);
+          } catch {}
+        }
+      });
+      stream.once("error", (err) => {
+        console.error("[grant connect] local socket error: " + err.message);
+        finishTunnel();
+      });
+
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({ type: "auth", sessionToken: token }));
+      });
+
+      ws.addEventListener("message", (event) => {
+        if (finished) return;
+        if (typeof event.data === "string") {
+          let msg;
+          try {
+            msg = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          if (msg && msg.type === "error" && !ready) {
+            console.error("[grant connect] denied: " + (msg.reason || "unknown"));
+            finishTunnel();
+            return;
+          }
+          if (msg && msg.type === "ready" && !ready) {
+            ready = true;
+            if (prefix && prefix.length > 0) ws.send(prefix);
+            stream.on("data", (chunk) => {
+              if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
+            });
+            stream.resume();
+            return;
+          }
+          return;
+        }
+        const buf = Buffer.from(event.data);
+        if (buf.length > 0 && !stream.destroyed) stream.write(buf);
+      });
+
+      ws.addEventListener("close", () => {
+        if (finished) return;
+        finished = true;
+        tunnels.delete(ws);
+        try {
+          stream.end();
+        } catch {}
+        setTimeout(() => {
+          try {
+            stream.destroy();
+          } catch {}
+        }, 100).unref?.();
+      });
+
+      ws.addEventListener("error", () => {
+        if (!finished) console.error("[grant connect] relay connection failed");
+        finishTunnel();
+      });
+    } catch (err) {
+      console.error("[grant connect] local connection failed: " + (err && err.message ? err.message : String(err)));
+      try {
+        clientSocket.destroy();
+      } catch {}
+    }
+  }
+
+  const server = net.createServer((socket) => {
+    void handleLocalConnection(socket);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", resolve);
+  });
+  const actualPort = server.address().port;
+  const scheme = localTls ? "require" : "disable";
+  const connUrl = "postgresql://claimcheck@127.0.0.1:" + actualPort + "/postgres?sslmode=" + scheme;
+  console.log("Postgres tunnel listening on 127.0.0.1:" + actualPort + " (local TLS: " + (localTls ? "self-signed" : "disabled") + ")");
+  console.log("Relay: " + wsBaseUrl() + "/v1/pg/" + encodeURIComponent(connection));
+  console.log("");
+  console.log("  psql \\"" + connUrl + "\\"");
+  console.log("  DATABASE_URL=\\"" + connUrl + "\\"");
+  if (localTls) console.log("  Self-signed cert: " + localTls.certPath);
+  console.log("");
+  console.log("Press Ctrl-C to stop.");
+
+  let stopping = false;
+  async function stop(signal) {
+    if (stopping) return;
+    stopping = true;
+    console.error("[grant connect] " + signal + ", shutting down...");
+    server.close();
+    for (const socket of sockets) {
+      try {
+        socket.destroy();
+      } catch {}
+    }
+    for (const ws of tunnels) {
+      try {
+        ws.close(1000);
+      } catch {}
+    }
+    if (flags["revoke-after"]) {
+      await cmdRevoke().catch(() => {});
+    }
+    process.exit(0);
+  }
+  process.once("SIGINT", () => void stop("SIGINT"));
+  process.once("SIGTERM", () => void stop("SIGTERM"));
+}
+
 async function cmdWrangler(args) {
   const { positional, flags } = parseFlags(args);
   const connection = positional[0];
@@ -654,6 +962,9 @@ switch (cmd) {
     break;
   case "sql":
     await cmdSql(rest);
+    break;
+  case "connect":
+    await cmdConnect(rest);
     break;
   case "wrangler":
     await cmdWrangler(rest);

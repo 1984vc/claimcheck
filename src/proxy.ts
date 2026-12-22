@@ -359,6 +359,17 @@ Never print or log the session token.
       return await handleSqlRequest(request, env);
     }
 
+    if (url.pathname.startsWith("/v1/pg/")) {
+      return jsonResponse(
+        {
+          error: "tunnel_unsupported_on_worker",
+          message: "Postgres wire tunnels require the standalone Node relay",
+        },
+        501,
+        SECURITY_RESPONSE_HEADERS,
+      );
+    }
+
     const sessionToken = extractSessionToken(request);
     if (!sessionToken) {
       console.log("[proxy] denied", { method: request.method, path: url.pathname, reason: "missing_session" });

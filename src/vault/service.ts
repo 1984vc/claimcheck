@@ -167,7 +167,7 @@ export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise
   const activeSecrets: string[] = [];
   try {
     if (!input || typeof input !== "object") return deny("invalid_request");
-    const mode = input.mode === "sql" ? "sql" : "http";
+    const mode = input.mode === "sql" ? "sql" : input.mode === "tunnel" ? "tunnel" : "http";
     const method = String(input.method ?? "").toUpperCase();
     if (!(ALLOWED_METHODS as readonly string[]).includes(method)) return deny("method_not_allowed");
     const connectionId = String(input.connection ?? "").trim();
@@ -292,7 +292,7 @@ export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise
     if (!capability) return deny("capability_not_granted");
     if (!capability.methods.includes(method)) return deny("method_not_allowed");
 
-    if (mode === "sql") {
+    if (mode === "sql" || mode === "tunnel") {
       if (sealed.kind !== "postgres") return deny("kind_mismatch");
       activeSecrets.push(sealed.password);
       return {
@@ -308,6 +308,7 @@ export async function authorizeRequest(env: Env, input: AuthorizeInput): Promise
           sslMode: sealed.sslMode,
           maxBodyBytes: sealed.maxBodyBytes,
           timeoutMs: sealed.timeoutMs,
+          expiresAt: grant.expiresAt,
         },
       };
     }
