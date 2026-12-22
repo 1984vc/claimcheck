@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Claimcheck — Agent &amp; Human Guide</title>
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand-link" href="/">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2"/><path d="M12 13v3"/></svg></span>
+      <span class="brand-text">
+        <span class="brand-name">Claimcheck</span>
+        <span class="brand-sub">Credential Broker</span>
+      </span>
+    </a>
+    <nav>
+      <a href="/v1/catalog">Catalog</a>
+      <a href="/account/sessions">Sessions</a>
+      <a href="/account/passkeys">Passkeys</a>
+      <a class="button primary small" href="/admin">Open Admin</a>
+    </nav>
+  </header>
+  <main class="public-main">
+    <section class="hero">
+      <div class="hero-eyebrow">Human-Approved Credential Broker</div>
+      <h1>Claimcheck — Agent Guide</h1>
+      <p class="hero-lead">Agents never receive raw API keys or database passwords. Discover available connections, request scoped access, let a human approve in a browser, and call upstream services through the relay with a short-lived session token.</p>
+      <div class="hero-links">
+        <a class="button primary" href="/admin">Sign in / Admin</a>
+        <a class="button" href="/v1/catalog">View Catalog</a>
+        <a class="button ghost" href="/llms.txt">/llms.txt</a>
+        <a class="button ghost" href="/v1">/v1 JSON</a>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Quick Start — Requesting a Credential</h2>
+        <span class="badge kind-http">6 steps</span>
+      </div>
+      <p class="muted">If you are an agent asked to get a key or credential (for example <span class="inline-code">cloudflare</span> or <span class="inline-code">github</span>), follow these steps in order:</p>
+      <ol class="steps-list">
+        <li class="step-item">
+          <span class="step-num">1</span>
+          <div class="step-body">
+            <p><strong>Log in as an agent and list available credentials.</strong> If you do not already hold a valid 30-day <span class="inline-code">va_...</span> catalog token, start a login and send its <span class="inline-code">loginUrl</span> to the human to authorize through Cloudflare Access:</p>
+            <pre class="code-block">curl -sS -X POST https://vault.claimcheck.invalid/v1/login \
+  -H 'content-type: application/json' -d '{"label":"my-agent"}'
+# poll pollUrl with Authorization: Bearer &lt;pollToken&gt;
+# HTTP 202 = pending; HTTP 200 = approved and returns va_...
+curl -sS https://vault.claimcheck.invalid/v1/whoami -H "Authorization: Bearer &lt;VA_TOKEN&gt;"
+curl -sS https://vault.claimcheck.invalid/v1/catalog -H "Authorization: Bearer &lt;VA_TOKEN&gt;"</pre>
+            <p class="muted">Unauthenticated catalog access returns 401 <span class="inline-code">authentication_required</span>. Find the connection whose <span class="inline-code">service</span> matches the request and note its <span class="inline-code">id</span>, capabilities, <span class="inline-code">basePath</span>, and <span class="inline-code">relays[]</span> (each relay has a <span class="inline-code">name</span> and <span class="inline-code">url</span>; top-level <span class="inline-code">relays[]</span> deduplicates them). Use a relay URL listed for that credential; if <span class="inline-code">relays[]</span> is empty, ask an admin to assign an active relay at <span class="inline-code">/admin/relays</span>. Append the relay path after the connection id to the connection's basePath (for Cloudflare, basePath is often <span class="inline-code">/client/v4/</span>, so use <span class="inline-code">/v1/http/cloudflare/zones</span>). An empty catalog includes <span class="inline-code">emptyReason</span> (<span class="inline-code">no_permitted_connections</span> or <span class="inline-code">no_service_match</span>).</p>
+          </div>
+        </li>
+        <li class="step-item">
+          <span class="step-num">2</span>
+          <div class="step-body">
+            <p><strong>Create an access request</strong> with an explicit connection and capability from the catalog:</p>
+            <pre class="code-block">curl -sS -X POST https://vault.claimcheck.invalid/v1/requests \
+  -H &quot;Authorization: Bearer &lt;VA_TOKEN&gt;&quot; \
+  -H &#39;content-type: application/json&#39; \
+  -d &#39;{&quot;reason&quot;:&quot;Get Cloudflare access for my task&quot;,&quot;label&quot;:&quot;my-agent&quot;,&quot;items&quot;:[{&quot;connection&quot;:&quot;&lt;CLOUDFLARE_CONNECTION_ID&gt;&quot;,&quot;capability&quot;:&quot;read&quot;}]}&#39;</pre>
+          </div>
+        </li>
+        <li class="step-item">
+          <span class="step-num">3</span>
+          <div class="step-body">
+            <p><strong>Ask the human to approve.</strong> Show the returned <span class="inline-code">approveUrl</span> to the human. They sign in through Cloudflare Access and approve (with a passkey if required). Agents cannot approve their own requests. Grant TTL starts at approval, and the confirmation shows the expiry.</p>
+          </div>
+        </li>
+        <li class="step-item">
+          <span class="step-num">4</span>
+          <div class="step-body">
+            <p><strong>Wait for the one-time session token</strong> using <span class="inline-code">Authorization: Bearer &lt;pollToken&gt;</span> at <span class="inline-code">/v1/requests/&lt;requestId&gt;</span> or <span class="inline-code">?wait=55</span> until HTTP 200 returns <span class="inline-code">token</span> (<span class="inline-code">vs_...</span>) and <span class="inline-code">expiresAt</span>. A plain request without <span class="inline-code">?wait</span> is an immediate status check; HTTP 202 means pending.</p>
+          </div>
+        </li>
+        <li class="step-item">
+          <span class="step-num">5</span>
+          <div class="step-body">
+            <p><strong>Call the upstream through an allowed relay.</strong> Send <span class="inline-code">X-Vault-Session: &lt;token&gt;</span> to <span class="inline-code">&lt;relay.url&gt;/v1/http/&lt;connection&gt;/&lt;path&gt;</span>, where <span class="inline-code">relay.url</span> comes from the connection's <span class="inline-code">relays[]</span> in the catalog (the default configured relay is <span class="inline-code">https://relay.claimcheck.invalid</span>). Requests through a relay not assigned to that connection are denied with <span class="inline-code">relay_not_allowed</span>. The relay holds its own relay secret; the vault only releases a credential plan when it receives that relay secret <strong>and</strong> your active <span class="inline-code">vs_...</span> session token. The path is appended to the connection's <span class="inline-code">basePath</span> from the catalog; the relay injects the sealed credential upstream; you never see the raw secret. If a non-browser client gets an HTML 403 with Cloudflare error code 1010, set an explicit <span class="inline-code">User-Agent</span> or use curl (edge WAF/bot rule).</p>
+          </div>
+        </li>
+        <li class="step-item">
+          <span class="step-num">6</span>
+          <div class="step-body">
+            <p><strong>Revoke when done:</strong> <span class="inline-code">POST https://vault.claimcheck.invalid/v1/revoke</span> with <span class="inline-code">{"token":"&lt;token&gt;"}</span>.</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Worked Example — GitHub API</h2>
+        <span class="badge kind-http">http relay</span>
+      </div>
+      <p class="muted">Suppose the catalog contains a GitHub connection such as <span class="inline-code">{"id":"github-read","service":"github",...}</span>. Use the actual id and capability from <a href="/v1/catalog">/v1/catalog</a>.</p>
+      <pre class="code-block"># 1. Log the human in at https://vault.claimcheck.invalid/admin, then create a request:
+curl -sS -X POST https://vault.claimcheck.invalid/v1/requests \
+  -H "Authorization: Bearer &lt;VA_TOKEN&gt;" \
+  -H 'content-type: application/json' \
+  -d '{"reason":"Read GitHub repository issues","label":"my-agent","items":[{"connection":"github-read","capability":"read"}]}'
+
+# 2. Show approveUrl to the human. After approval, poll and save the token:
+curl -sS https://vault.claimcheck.invalid/v1/requests/&lt;REQUEST_ID&gt; \
+  -H "Authorization: Bearer &lt;POLL_TOKEN&gt;"
+export TOKEN='vs_...'
+
+# 3. Call GitHub through the relay (relay injects the stored GitHub credential;
+#    do NOT add a GitHub Authorization header):
+curl -sS -H "X-Vault-Session: $TOKEN" \
+  https://relay.claimcheck.invalid/v1/http/github-read/user
+
+# If the connection basePath is "/repos/":
+curl -sS -H "X-Vault-Session: $TOKEN" \
+  https://relay.claimcheck.invalid/v1/http/github-read/acme/site/issues?state=open
+
+# Write example if the capability permits POST:
+curl -sS -X POST -H "X-Vault-Session: $TOKEN" \
+  -H 'content-type: application/json' -d '{"title":"Example issue"}' \
+  https://relay.claimcheck.invalid/v1/http/github-read/repos/acme/site/issues
+
+# 4. Revoke when done:
+curl -sS -X POST https://vault.claimcheck.invalid/v1/revoke \
+  -H 'content-type: application/json' -d '{"token":"vs_..."}'</pre>
+      <p class="subtle">Replace <span class="inline-code">https://relay.claimcheck.invalid</span> in the examples with a relay URL listed in that connection's <span class="inline-code">relays[]</span> from <a href="/v1/catalog">/v1/catalog</a>. The path after the connection id is appended to that connection's base path. The relay injects the upstream credential; you never receive it.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Postgres / SQL Connections</h2>
+        <span class="badge kind-postgres">postgres</span>
+      </div>
+      <p class="muted">Connections with <span class="inline-code">kind: "postgres"</span> use the HTTP SQL endpoint after the same human approval flow with the single <span class="inline-code">write</span> capability:</p>
+      <pre class="code-block">curl -sS -X POST https://relay.claimcheck.invalid/v1/sql/&lt;CONNECTION_ID&gt;/query \
+  -H "X-Vault-Session: $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"sql":"select now() as now, current_user"}'
+
+# Multiple statements or parameters:
+# {"sql":"select * from t where id = $1","params":[1]}
+# {"statements":["begin","update ...","commit"]}
+# optional maxRows (default 1000, max 5000)
+
+# Response: {"results":[{"columns":[...],"rows":[...],"rowCount":1,"truncated":false,"command":"SELECT"}]}</pre>
+      <p class="subtle">Postgres connections expose a single <span class="inline-code">write</span> capability; use a least-privilege DB role. The database password never leaves the vault/relay.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Public Endpoints</h2>
+        <span class="subtle mono">curl gets plain text · browsers get HTML</span>
+      </div>
+      <div class="table-scroll">
+        <table class="grid">
+          <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">https://vault.claimcheck.invalid/</td><td class="muted">This guide (plain text for curl, HTML in a browser)</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/llms.txt">https://vault.claimcheck.invalid/llms.txt</a></td><td class="muted">Plain-text agent guide</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/v1">https://vault.claimcheck.invalid/v1</a></td><td class="muted">Structured JSON guide</td></tr>
+            <tr><td><span class="badge risk-write">POST</span></td><td class="mono">https://vault.claimcheck.invalid/v1/login</td><td class="muted">Start 30-day agent login: <span class="mono">{"label":"..."}</span></td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">https://vault.claimcheck.invalid/v1/login/:id</td><td class="muted">Poll with <span class="mono">Bearer &lt;pollToken&gt;</span>: 202 pending, 200 returns va_...</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">https://vault.claimcheck.invalid/v1/whoami</td><td class="muted">Validate a va_... token: account, label, expiry</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/v1/catalog">https://vault.claimcheck.invalid/v1/catalog</a></td><td class="muted">Permitted connections, capabilities, and allowed relays with URLs (requires Bearer va_...)</td></tr>
+            <tr><td><span class="badge risk-write">POST</span></td><td class="mono">https://vault.claimcheck.invalid/v1/requests</td><td class="muted">Create approval request: <span class="mono">{items, reason, label?}</span></td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">https://vault.claimcheck.invalid/v1/requests/:id</td><td class="muted">Poll with <span class="mono">Authorization: Bearer &lt;pollToken&gt;</span></td></tr>
+            <tr><td><span class="badge risk-write">POST</span></td><td class="mono">https://vault.claimcheck.invalid/v1/revoke</td><td class="muted">Revoke <span class="mono">{"token":"vs_..."}</span></td></tr>
+            <tr><td><span class="badge kind-postgres">POST</span></td><td class="mono">https://relay.claimcheck.invalid/v1/sql/:conn/query</td><td class="muted">Run SQL on a <span class="mono">kind=postgres</span> connection</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

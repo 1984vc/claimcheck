@@ -1,0 +1,29 @@
+app = "claimcheck-grant"
+primary_region = "sjc"
+
+[build]
+  dockerfile = "Dockerfile.grant"
+
+[env]
+  PORT = "8080"
+  HOST = "0.0.0.0"
+  CLAIMCHECK_ROLE = "vault"
+  ENVIRONMENT = "production"
+  VAULT_PUBLIC_URL = "https://claimcheck.1984vc.com"
+  PROXY_PUBLIC_URL = "https://claimcheck-relay.1984.vc"
+  VAULT_PUBLIC_HOST = "claimcheck.1984vc.com"
+  PROXY_PUBLIC_HOST = "claimcheck-relay.1984.vc"
+  BLOCKED_UPSTREAM_HOSTS = "vault.1984vc.com,proxy.vault.1984vc.com,grant.1984vc.com,relay.1984vc.com,claimcheck-relay.1984.vc,claimcheck.1984vc.com,1984-auth.cloudflareaccess.com"
+  WEBAUTHN_RP_ID = "claimcheck.1984vc.com"
+  WEBAUTHN_ORIGIN = "https://claimcheck.1984vc.com"
+  ACCESS_TEAM_DOMAIN = "https://1984-auth.cloudflareaccess.com"
+  ACCESS_AUD = "f43c1bc016134154f3a77ab4e5696c0ad50a2ec66bf4139e9a36b6824e399524"
+  ADMIN_EMAILS = "mdp@1984.vc"
+  PENDING_TTL_SECONDS = "600"
+  DELIVERY_TTL_SECONDS = "120"
+  DEFAULT_TTL_SECONDS = "300"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "512mb"

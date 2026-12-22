@@ -1,0 +1,303 @@
+CLAIMCHECK — AGENT GUIDE
+========================
+
+You are talking to a human-approved credential broker at https://vault.claimcheck.invalid.
+It does NOT return raw API keys or passwords.
+Lifecycle:
+  login -> catalog -> grant -> session -> proxy (and optional revoke)
+Never ask a human to paste a secret into chat. Never print or log tokens.
+
+EASIEST WAY — HOSTED ZERO-DEPENDENCY CLI (/v1/cli.mjs)
+------------------------------------------------------
+Download once (Node 22+, no npm install):
+  curl -fsSL https://vault.claimcheck.invalid/v1/cli.mjs -o /tmp/grant.mjs && chmod +x /tmp/grant.mjs
+
+Then follow the lifecycle in order:
+  1. login    (once every 30 days; human authorizes via Cloudflare Access):
+       node /tmp/grant.mjs login --label <agent-name> [--timeout 300]
+       # Non-interactive agent harness? Use --no-wait, then run "wait" in background:
+       node /tmp/grant.mjs login --label <agent-name> --no-wait
+       node /tmp/grant.mjs wait login --timeout 300   # run in background, show loginUrl to human
+  2. catalog  (list credentials permitted for this user using saved va_... token):
+       node /tmp/grant.mjs catalog --service <service>
+  3. grant    (request access; human approves; CLI waits via ?wait=55 and saves vs_... session):
+       node /tmp/grant.mjs grant <CONNECTION_ID>:read --reason "<why>" [--timeout 300]
+       # Non-interactive agent harness? Use --no-wait, start "wait" in background, show approveUrl:
+       node /tmp/grant.mjs grant <CONNECTION_ID>:read --reason "<why>" --no-wait
+       node /tmp/grant.mjs wait grant --timeout 300   # wakes automatically on approval; human never has to reply "approved"
+  4. proxy    (call upstream HTTP or Postgres SQL through https://relay.claimcheck.invalid using active session):
+       node /tmp/grant.mjs proxy <CONNECTION_ID> /path
+       node /tmp/grant.mjs sql <CONNECTION_ID> "SELECT now()"
+       node /tmp/grant.mjs wrangler <CONNECTION_ID> -- deploy
+       node /tmp/grant.mjs run <CONNECTION_ID> -- <command ...>
+  5. revoke   (separate subcommand when done; or pass --revoke-after to run/wrangler):
+       node /tmp/grant.mjs revoke
+
+  Tokens are saved by the CLI with mode 0600 in
+  ~/.config/claimcheck/<vault-host>.json (override the catalog token with
+  GRANT_CATALOG_TOKEN or the session token with GRANT_SESSION_TOKEN). Use
+  "node /tmp/grant.mjs status" for non-secret local status, or
+  "node /tmp/grant.mjs whoami" to validate the saved va_... token against
+  GET https://vault.claimcheck.invalid/v1/whoami. A va_... token is a 30-day catalog token; vs_... is the
+  short-lived relay session token.
+
+Also hosted at https://vault.claimcheck.invalid/v1/cli.mjs. Raw curl instructions below.
+
+THE SHORT VERSION (RAW CURL)
+----------------------------
+1. Log in as an agent (once every 30 days) and get the list of available credentials:
+   - Start agent login (public):
+       curl -sS -X POST https://vault.claimcheck.invalid/v1/login -H 'content-type: application/json' -d '{"label":"<agent-name>"}'
+     Show the returned loginUrl to the human. They sign in through Cloudflare Access
+     and click Authorize. Then poll with Authorization: Bearer <pollToken>:
+       curl -sS https://vault.claimcheck.invalid/v1/login/<LOGIN_ID> -H "Authorization: Bearer <POLL_TOKEN>"
+     HTTP 202 = still pending (poll again); HTTP 200 = approved and returns your
+     "va_..." catalog token. Save that token privately (CLI: 0600 state file; env:
+     GRANT_CATALOG_TOKEN) for future catalog lookups.
+   - Check that your token is still valid without listing anything:
+       curl -sS https://vault.claimcheck.invalid/v1/whoami -H "Authorization: Bearer <VA_TOKEN>"
+     Returns authenticated/valid, account.email, token label/expiry, and 401
+     {"authenticated":false,"valid":false,"error":"authentication_required"} when
+     expired or revoked.
+   - Fetch the list of credentials/connections permitted for this user:
+       curl -sS https://vault.claimcheck.invalid/v1/catalog -H "Authorization: Bearer <VA_TOKEN>"
+     Read connections[]: each entry is an available credential/connection with its
+     "id", "service" (cloudflare, github, ...), capabilities, TTL limits, passkey
+     flag, and (for HTTP connections) the safe "basePath" path prefix. The response
+     also includes "authenticated": true, "account": {"email": ...}, and
+     "empty"/"emptyReason" so an empty list is never ambiguous.
+2. Send a request for the credential(s) you want to use:
+     curl -sS -X POST https://vault.claimcheck.invalid/v1/requests \
+       -H "Authorization: Bearer <VA_TOKEN>" \
+       -H 'content-type: application/json' \
+       -d '{"reason":"Use <service> for <task>","label":"<agent-name>","items":[{"connection":"<CONNECTION_ID>","capability":"read"}]}'
+   Then show the returned approveUrl to the human, wait for approval, poll
+   once for the session token, and use it through the relay. Details below.
+
+IF THE USER ASKED: "get a key/credential from https://vault.claimcheck.invalid for cloudflare"
+------------------------------------------------------------------
+Follow these steps in order. The service name comes from the catalog ("cloudflare",
+"github", "openai", ...). There is no magic endpoint that returns a raw key.
+
+STEP 1 — Log the user in to Claimcheck, then get the list of available credentials
+  If you do not already hold a valid 30-day agent catalog token (va_...):
+    curl -sS -X POST https://vault.claimcheck.invalid/v1/login -H 'content-type: application/json' -d '{"label":"<agent-name>"}'
+  Send the human to the returned loginUrl in a browser to sign in through Cloudflare
+  Access and click Authorize, then poll GET https://vault.claimcheck.invalid/v1/login/<LOGIN_ID> with
+  "Authorization: Bearer <POLL_TOKEN>" to receive your 30-day "va_..." token.
+
+  List available credentials (requires your va_... token; unauthenticated returns 401):
+    curl -sS https://vault.claimcheck.invalid/v1/catalog -H "Authorization: Bearer <VA_TOKEN>"
+
+  Read JSON: connections[]. Look for an entry where "service" is "cloudflare"
+  (or the service the user asked for). Use its "id" below as CONNECTION_ID.
+  A connection entry also tells you its allowed capabilities ("read", "write", ...),
+  maxTtlSeconds, defaultTtlSeconds, whether requirePasskey is true, and for HTTP
+  connections basePath (for example Cloudflare connections often have basePath
+  "/client/v4/"; call <relay.url>/v1/http/cloudflare/zones, not .../client/v4/zones,
+  because the relay prepends basePath). It also lists relays[] — the active relays
+  allowed to relay this credential, each with {id, name, url}. Use one of those
+  relay URLs; top-level relays[] deduplicates the relays referenced by the
+  permitted connections. If relays[] is empty, ask an admin to assign an active
+  relay at https://vault.claimcheck.invalid/admin/relays. If no matching connection exists, the
+  catalog returns empty:true with emptyReason "no_permitted_connections" or
+  "no_service_match"; tell the user an admin must add/grant it at https://vault.claimcheck.invalid/admin
+  (never ask the user to paste a raw credential to you).
+
+STEP 2 — Send a request for the credential(s) you want to use (requires your va_... token)
+  curl -sS -X POST https://vault.claimcheck.invalid/v1/requests \
+    -H "Authorization: Bearer <VA_TOKEN>" \
+    -H 'content-type: application/json' \
+    -d '{"reason":"Get Cloudflare access for <task>","label":"<agent-name>","items":[{"connection":"<CONNECTION_ID>","capability":"read"}]}'
+
+  Use a capability listed on the catalog entry. Optional: add "ttlSeconds" (10-3600)
+  inside an item to request a shorter session than the connection default.
+  A session may contain at most ONE connection per service. Items must be explicit.
+
+  Response (HTTP 201):
+    {
+      "requestId": "...",
+      "approveUrl": "https://vault.claimcheck.invalid/approve/...",
+      "pollUrl": "https://vault.claimcheck.invalid/v1/requests/...",
+      "waitUrl": "https://vault.claimcheck.invalid/v1/requests/...?wait=55",
+      "wsUrl": "wss://vault.claimcheck.invalid/v1/requests/.../ws",
+      "pollToken": "<secret poll token>",
+      "code": "123456",
+      "expiresAt": 1760000000000
+    }
+
+STEP 3 — Ask the human to approve and wait automatically (you cannot approve for them)
+  Show the human the approveUrl from the response as a clickable link.
+  Start a background waiter (e.g. "grant wait --timeout 300" or a background
+  ?wait=55 long-poll loop with a 300s timeout) BEFORE ending your turn so you
+  resume automatically the instant they click Approve — do NOT make the human
+  come back and type "approved". Keep pollToken private; the human never needs it.
+
+STEP 4 — Wait or poll for the one-time session token
+  Long-poll (recommended for curl; holds open up to 55s and returns immediately on approval):
+    curl -sS "https://vault.claimcheck.invalid/v1/requests/<REQUEST_ID>?wait=55" \
+      -H "Authorization: Bearer <POLL_TOKEN>"
+
+  Or connect via WebSocket (Durable Object Hibernation; zero-polling push):
+    wss://.../v1/requests/<REQUEST_ID>/ws with header "Authorization: Bearer <POLL_TOKEN>"
+    Receives {"status":"pending",...}, then immediately {"status":"approved","token":"vs_...",...} on approval.
+
+  Or immediate poll:
+    curl -sS https://vault.claimcheck.invalid/v1/requests/<REQUEST_ID> \
+      -H "Authorization: Bearer <POLL_TOKEN>"
+
+  HTTP 202 = still pending; call again (with ?wait=55).
+  HTTP 200 = approved, body contains {"status":"approved","token":"vs_...","expiresAt":...,"connectionIds":[...]}.
+  HTTP 403 = denied; HTTP 410 = expired/revoked/already delivered.
+  The token is delivered exactly once. Save it in memory/env, not in logs or chat.
+  Grant TTL counts from the moment the human approves, not from request creation;
+  expiresAt in the HTTP 200 response and on the approval confirmation page is the
+  exact expiry (unix ms).
+
+  Plain immediate status check (use this instead of a blocking poll when you
+  only need current state):
+    curl -sS https://vault.claimcheck.invalid/v1/requests/<REQUEST_ID> -H "Authorization: Bearer <POLL_TOKEN>"
+
+  WebSocket push example (Node 22+; wsUrl is in the POST /v1/requests response):
+    const ws = new WebSocket(wsUrl, { headers: { Authorization: "Bearer " + pollToken } });
+    ws.onmessage = (e) => { /* pending, then approved+token or denied */ };
+    Note: browsers cannot set an Authorization header on WebSocket; use the
+    hosted CLI or a runtime that supports headers. The HTTP long-poll above is
+    the most curl-friendly option.
+
+STEP 5 — Use the token through an allowed relay
+  Pick a relay URL from connections[].relays[] (for example
+  "https://claimcheck-relay.example.com"; the example below uses https://relay.claimcheck.invalid as a
+  placeholder). Requests to a relay that is not assigned to the connection are
+  denied with reason "relay_not_allowed".
+  curl -sS -H "X-Vault-Session: <SESSION_TOKEN>" \
+    "<relay.url>/v1/http/<CONNECTION_ID>/<upstream-path-and-query>"
+
+  The relay holds its own relay secret; the vault only returns a credential plan
+  when it receives BOTH that relay secret and your active vs_... session token.
+  Drop-in SDK/CLI mode: you may also pass "Authorization: Bearer vs_..." instead of
+  X-Vault-Session (e.g. set OPENAI_BASE_URL or CLOUDFLARE_API_BASE_URL to
+  <relay.url>/v1/http/<CONNECTION_ID> and the API token env var to your vs_... token).
+  The relay swaps it for the connection's sealed credential upstream; you never see
+  the raw credential. You may call only the granted connection + capability
+  methods (read = GET/HEAD/OPTIONS) until the session expires. The path after
+  CONNECTION_ID is appended to the connection's base path. Query strings are preserved.
+  Examples:
+    read:    curl -sS -H "X-Vault-Session: $TOKEN" https://relay.claimcheck.invalid/v1/http/<CONNECTION_ID>/user
+    write:   curl -sS -X POST -H "X-Vault-Session: $TOKEN" -H 'content-type: application/json' -d '{...}' https://relay.claimcheck.invalid/v1/http/<CONNECTION_ID>/<path>
+  The relay accepts either path-relative-to-basePath or a path that already
+  includes basePath (both /v1/http/cloudflare/zones and
+  /v1/http/cloudflare/client/v4/zones reach the same URL for basePath
+  /client/v4/); prefer the catalog basePath form.
+  A 403 JSON body has {"error":"denied","reason":"..."} such as not_granted,
+  method_not_allowed, session_expired, session_revoked, not_permitted, kill_switch.
+  If a non-browser HTTP client gets an HTML 403 with Cloudflare "error code: 1010"
+  before reaching this Worker, the edge WAF/bot rule rejected its signature; send
+  an explicit User-Agent header (e.g. curl/8.x) or use curl. This is an edge rule,
+  not a vault token rejection.
+
+STEP 6 — Revoke when done (optional; sessions expire automatically)
+  curl -sS -X POST https://vault.claimcheck.invalid/v1/revoke \
+    -H 'content-type: application/json' \
+    -d '{"token":"<SESSION_TOKEN>"}'
+
+WORKED EXAMPLE — GITHUB API
+---------------------------
+Suppose GET https://vault.claimcheck.invalid/v1/catalog shows a connection like:
+  {"id":"github-read","service":"github","capabilities":{"read":{"methods":["GET","HEAD","OPTIONS"],...},...}}
+
+1. Log the human in at https://vault.claimcheck.invalid/admin and create a request for the GitHub connection:
+   curl -sS -X POST https://vault.claimcheck.invalid/v1/requests \
+     -H "Authorization: Bearer <VA_TOKEN>" \
+     -H 'content-type: application/json' \
+     -d '{"reason":"Read GitHub repository issues","label":"my-agent","items":[{"connection":"github-read","capability":"read"}]}'
+
+2. Show the returned approveUrl to the human. After they approve, poll:
+   curl -sS https://vault.claimcheck.invalid/v1/requests/<REQUEST_ID> \
+     -H "Authorization: Bearer <POLL_TOKEN>"
+   When it returns HTTP 200, save the one-time "token" value:
+     export TOKEN='vs_...'
+
+3. Call the GitHub API through the relay (do NOT send a GitHub Authorization header;
+   the relay injects the connection's stored GitHub token):
+   curl -sS -H "X-Vault-Session: $TOKEN" \
+     https://relay.claimcheck.invalid/v1/http/github-read/user
+
+   The path after the connection id is appended to the connection's base path.
+   If the connection was configured with basePath "/repos/", then:
+   curl -sS -H "X-Vault-Session: $TOKEN" \
+     https://relay.claimcheck.invalid/v1/http/github-read/acme/site/issues?state=open
+   calls https://api.github.com/repos/acme/site/issues?state=open with the
+   injected GitHub credential and returns GitHub's JSON response to you.
+
+   For a connection/capability that permits writes (POST/PUT/PATCH/DELETE):
+   curl -sS -X POST -H "X-Vault-Session: $TOKEN" \
+     -H 'content-type: application/json' \
+     -d '{"title":"Example issue"}' \
+     https://relay.claimcheck.invalid/v1/http/github-read/repos/acme/site/issues
+
+4. Revoke the session when done:
+   curl -sS -X POST https://vault.claimcheck.invalid/v1/revoke \
+     -H 'content-type: application/json' \
+     -d "{\"token\":\"$TOKEN\"}"
+
+The catalog entry's basePath is the configured path prefix (not a secret); join
+the relay path after the connection id with that basePath. Common shapes:
+  Cloudflare  basePath "/client/v4/"  -> /v1/http/<id>/zones?name=example.com
+  GitHub      basePath "/"            -> /v1/http/<id>/user
+  OpenAI      basePath "/v1/"         -> /v1/http/<id>/models
+  Fly.io      basePath "/v1/"         -> /v1/http/<id>/apps
+The upstream origin and credential remain sealed; if the catalog entry has no
+basePath hint, ask the human admin for the path prefix.
+
+POSTGRES / SQL CONNECTIONS (HTTP QUERY ENDPOINT)
+-------------------------------------------------
+Some catalog entries have "kind":"postgres". Request and approve them exactly like
+HTTP connections (using the postgres connection's single "write" capability, TTL,
+browser approval + passkey).
+Then execute SQL over HTTP instead of calling the HTTP relay path:
+
+  curl -sS -X POST https://relay.claimcheck.invalid/v1/sql/<CONNECTION_ID>/query \
+    -H "X-Vault-Session: $TOKEN" \
+    -H 'content-type: application/json' \
+    -d '{"sql":"select now() as now, current_user"}'
+
+Request body:
+  {"sql":"select ...","params":[...]}        one statement with optional params
+  {"sql":["stmt1","stmt2"]}                  or {"statements":["stmt1","stmt2"]}
+  optional {"maxRows":1000}                  default 1000, max 5000
+Response (HTTP 200):
+  {"results":[{"columns":["now","current_user"],"rows":[...],"rowCount":1,"truncated":false,"command":"SELECT"}]}
+Errors: 400 {"error":"invalid_sql"|"sql_error","message":...}; 403 denied reason;
+502 upstream_unavailable. The DB password never leaves the vault/relay; it is not
+returned to you. Every SQL request is logged with metadata only; use a
+least-privilege DB role for the connection. SQL approvals still require human
+approval in the browser (and a passkey if the connection requires one).
+
+PUBLIC ENDPOINTS
+----------------
+  GET  https://vault.claimcheck.invalid/                 this guide (plain text for curl, HTML in a browser)
+  GET  https://vault.claimcheck.invalid/llms.txt         this guide as plain text
+  GET  https://vault.claimcheck.invalid/v1               structured JSON guide
+  GET  https://vault.claimcheck.invalid/v1/whoami        validate a va_... token: account, label, expiry (200/401)
+  GET  https://vault.claimcheck.invalid/v1/catalog       permitted connections/capabilities (requires va_...)
+  POST https://vault.claimcheck.invalid/v1/requests      create an approval request (requires Bearer <va_...>): {items, reason, label?}
+  GET  https://vault.claimcheck.invalid/v1/requests/:id  poll with "Authorization: Bearer <pollToken>"
+  POST https://vault.claimcheck.invalid/v1/revoke        revoke {"token":"vs_..."}
+  POST https://relay.claimcheck.invalid/v1/sql/:conn/query  run SQL on a kind=postgres connection (X-Vault-Session)
+
+HUMAN-ONLY PAGES (Cloudflare Access login required)
+---------------------------------------------------
+  https://vault.claimcheck.invalid/admin                 add/rotate connections and manage ACLs
+  https://vault.claimcheck.invalid/account/passkeys      register passkeys
+  https://vault.claimcheck.invalid/approve/:id           approve or deny an agent request
+  https://vault.claimcheck.invalid/account/sessions      view/revoke sessions
+
+IMPORTANT RULES
+---------------
+- You cannot read or reveal a raw credential; the vault is write-only for credentials.
+- An agent cannot approve its own request. A human must open approveUrl.
+- One session token is scoped to the selected connection(s), capabilities, and TTL.
+- Do not reveal pollToken or session token in output; pass the token via env/header.
+- The vault holds only the record key; connection credentials are sealed in D1
+  and injected by the relay at request time.

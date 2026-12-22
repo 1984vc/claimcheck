@@ -1,0 +1,246 @@
+{
+  "service": "claimcheck",
+  "description": "Human-approved credential broker for agents. Discover connections, create an access request, have a human approve it in a browser, poll once for a short-lived session token, then call the relay. The vault never returns raw credentials to agents.",
+  "guide": "https://vault.claimcheck.invalid/",
+  "llmsTxt": "https://vault.claimcheck.invalid/llms.txt",
+  "cli": "https://vault.claimcheck.invalid/v1/cli.mjs",
+  "catalog": "https://vault.claimcheck.invalid/v1/catalog",
+  "relay": "https://relay.claimcheck.invalid",
+  "relays": "GET /v1/catalog returns top-level relays[] and connections[].relays[] (each {id, name, url}). Use a relay listed for the connection's credential; a relay must be assigned to that connection. Hosted CLI commands select an allowed relay from the catalog automatically (override with --relay or GRANT_RELAY_URL).",
+  "lifecycle": [
+    "login",
+    "catalog",
+    "grant",
+    "session",
+    "proxy",
+    "revoke"
+  ],
+  "tokenPersistence": {
+    "catalogToken": "va_... token from POST /v1/login; 30 days, used only for /v1/catalog and /v1/whoami. Save privately (hosted CLI writes ~/.config/claimcheck/<vault-host>.json with mode 0600) or pass in env GRANT_CATALOG_TOKEN.",
+    "sessionToken": "vs_... one-time short-lived relay session token from GET /v1/requests/<id>; pass as X-Vault-Session or Authorization: Bearer. Env: GRANT_SESSION_TOKEN.",
+    "status": "The hosted CLI `status` prints non-secret local status and the state file path; `whoami` validates the catalog token against GET /v1/whoami."
+  },
+  "quickStart": [
+    "Start one-time agent login with POST https://vault.claimcheck.invalid/v1/login {\"label\":\"my-agent\"}, have the human open loginUrl (Cloudflare Access) and authorize, then poll GET https://vault.claimcheck.invalid/v1/login/<loginId> with Authorization: Bearer <pollToken>. HTTP 202 = pending, HTTP 200 = approved and returns a 30-day va_... catalog token. Save it privately.",
+    "Validate the token with GET https://vault.claimcheck.invalid/v1/whoami (Authorization: Bearer <va_...>) or list your permitted credentials with GET https://vault.claimcheck.invalid/v1/catalog using Authorization: Bearer <va_...>. Unauthenticated catalog access returns 401 authentication_required; success responses include authenticated:true, account, and empty/emptyReason.",
+    "Send a request for the credential(s) you want to use with POST https://vault.claimcheck.invalid/v1/requests.",
+    "Show the human the returned approveUrl; they approve in a browser. Grant TTL starts at approval; approval confirmation shows expiresAt.",
+    "Wait on waitUrl (?wait=55) or wsUrl (/v1/requests/<id>/ws) with Authorization: Bearer <pollToken> until the one-time vs_... session token is delivered.",
+    "Call a relay listed in that connection's relays[] (name + url) with X-Vault-Session: <token> (or Authorization: Bearer <token>). The path after the connection id is appended to that connection's basePath from the catalog (e.g. Cloudflare basePath /client/v4/ -> /v1/http/cloudflare/zones). If relays[] is empty, ask an admin to assign a relay. Then POST https://vault.claimcheck.invalid/v1/revoke when done."
+  ],
+  "ifAskedFor": {
+    "example": "get a key from https://vault.claimcheck.invalid for cloudflare",
+    "steps": [
+      "If you do not have a 30-day va_... catalog token yet, POST https://vault.claimcheck.invalid/v1/login, show loginUrl to the human to authorize via Cloudflare Access, and poll GET https://vault.claimcheck.invalid/v1/login/<loginId> with Bearer <pollToken>. HTTP 202 means pending; HTTP 200 returns the va_... token. You can check it at any time with GET https://vault.claimcheck.invalid/v1/whoami.",
+      "GET https://vault.claimcheck.invalid/v1/catalog with Authorization: Bearer <va_...> and find the connection where service matches (e.g. cloudflare); note its id, capabilities, basePath, and relays[] (the relay name/URL allowed to relay it). If none exists (empty:true, emptyReason no_permitted_connections or no_service_match), ask a human admin to add it and grant access at https://vault.claimcheck.invalid/admin. If relays[] is empty, ask an admin to assign an active relay at https://vault.claimcheck.invalid/admin/relays.",
+      "POST https://vault.claimcheck.invalid/v1/requests with a JSON body like {\"reason\":\"...\",\"label\":\"...\",\"items\":[{\"connection\":\"<id>\",\"capability\":\"read\"}]}.",
+      "Give the human the returned approveUrl; they approve in a browser (Cloudflare Access / passkey). Do not try to approve yourself. TTL starts at approval.",
+      "GET https://vault.claimcheck.invalid/v1/requests/<requestId>?wait=55 (or connect to wsUrl) with Authorization: Bearer <pollToken> until HTTP 200 returns the one-time vs_... session token. Use https://vault.claimcheck.invalid/v1/requests/<requestId> without wait for an immediate status check.",
+      "curl -H 'X-Vault-Session: <token>' <relay.url>/v1/http/<connection>/<path> to call the upstream through a relay listed in that connection's relays[] (the relay must be assigned to the connection; e.g. https://relay.claimcheck.invalid is the configured default placeholder). Paths are relative to the connection's basePath from the catalog: Cloudflare often uses /client/v4/, so use /v1/http/<id>/zones, not /v1/http/<id>/client/v4/zones.",
+      "POST https://vault.claimcheck.invalid/v1/revoke {\"token\":\"<token>\"} when finished.",
+      "If a non-browser client receives a 403 HTML page with Cloudflare error code 1010, set an explicit User-Agent (or use curl); that is an edge WAF/bot rule before the Worker."
+    ]
+  },
+  "workedExample": {
+    "title": "Call the GitHub API through the relay",
+    "assumption": "Catalog contains a GitHub connection such as {\"id\":\"github-read\",\"service\":\"github\",\"capabilities\":{\"read\":...}}; use the actual id and capability from /v1/catalog.",
+    "steps": [
+      {
+        "action": "Create request (after logging the human in at /admin)",
+        "curl": "curl -sS -X POST https://vault.claimcheck.invalid/v1/requests -H 'content-type: application/json' -d '{\"reason\":\"Read GitHub repository issues\",\"label\":\"my-agent\",\"items\":[{\"connection\":\"github-read\",\"capability\":\"read\"}]}'"
+      },
+      {
+        "action": "Show approveUrl to human, then poll and save token",
+        "curl": "curl -sS https://vault.claimcheck.invalid/v1/requests/<REQUEST_ID> -H \"Authorization: Bearer <POLL_TOKEN>\"",
+        "result": "HTTP 200 returns one-time {\"token\":\"vs_...\"}; export TOKEN='vs_...'"
+      },
+      {
+        "action": "Call GitHub API through relay (no upstream Authorization header; relay injects the stored GitHub credential)",
+        "curl": "curl -sS -H \"X-Vault-Session: $TOKEN\" https://relay.claimcheck.invalid/v1/http/github-read/user",
+        "basePathNote": "The path after the connection id is appended to the connection base path. With basePath \"/repos/\", https://relay.claimcheck.invalid/v1/http/github-read/acme/site/issues?state=open calls https://api.github.com/repos/acme/site/issues?state=open."
+      },
+      {
+        "action": "Write example when capability permits POST",
+        "curl": "curl -sS -X POST -H \"X-Vault-Session: $TOKEN\" -H 'content-type: application/json' -d '{\"title\":\"Example issue\"}' https://relay.claimcheck.invalid/v1/http/github-read/repos/acme/site/issues"
+      },
+      {
+        "action": "Revoke session",
+        "curl": "curl -sS -X POST https://vault.claimcheck.invalid/v1/revoke -H 'content-type: application/json' -d '{\"token\":\"vs_...\"}'"
+      }
+    ]
+  },
+  "endpoints": {
+    "guide": {
+      "method": "GET",
+      "path": "/",
+      "contentType": "text/plain for curl; HTML for browsers"
+    },
+    "llmsTxt": {
+      "method": "GET",
+      "path": "/llms.txt"
+    },
+    "guideJson": {
+      "method": "GET",
+      "path": "/v1"
+    },
+    "login": {
+      "method": "POST",
+      "path": "/v1/login",
+      "body": {
+        "label": "optional agent name",
+        "ttlDays": "optional integer 1-90, default 30"
+      },
+      "response": {
+        "loginId": "uuid",
+        "loginUrl": "human opens this",
+        "pollUrl": "poll with pollToken",
+        "pollToken": "secret",
+        "expiresAt": "unix ms"
+      }
+    },
+    "loginPoll": {
+      "method": "GET",
+      "path": "/v1/login/:loginId",
+      "headers": {
+        "Authorization": "Bearer <pollToken>"
+      },
+      "statuses": {
+        "200": "approved; returns 30-day va_... catalog token",
+        "202": "pending",
+        "403": "denied",
+        "410": "expired or already delivered"
+      }
+    },
+    "whoami": {
+      "method": "GET",
+      "path": "/v1/whoami",
+      "headers": {
+        "Authorization": "Bearer <va_...>"
+      },
+      "response": {
+        "authenticated": true,
+        "valid": true,
+        "account": {
+          "email": "user@example.com"
+        },
+        "token": {
+          "id": "uuid",
+          "label": "agent",
+          "scopes": [
+            "catalog"
+          ],
+          "createdAt": "unix ms",
+          "expiresAt": "unix ms"
+        }
+      },
+      "unauthenticated": "401 {authenticated:false, valid:false, error:'authentication_required'}"
+    },
+    "catalog": {
+      "method": "GET",
+      "path": "/v1/catalog",
+      "headers": {
+        "Authorization": "Bearer <va_...>"
+      },
+      "query": {
+        "service": "optional exact service filter"
+      },
+      "success": "200 {authenticated:true, account:{email}, catalogScope, relays:[{id,name,url}], connections:[{id, service, basePath?, capabilities, maxTtlSeconds, defaultTtlSeconds, requirePasskey, relays:[{id,name,url}]}], empty, emptyReason, message}",
+      "unauthenticated": "401 {authenticated:false, error:'authentication_required', howToLogin}",
+      "emptyReasons": [
+        "no_permitted_connections",
+        "no_service_match"
+      ]
+    },
+    "createRequest": {
+      "method": "POST",
+      "path": "/v1/requests",
+      "headers": {
+        "Authorization": "Bearer <va_... catalog token>"
+      },
+      "body": {
+        "reason": "string (1-500 chars)",
+        "label": "string (optional agent name, <=100 chars)",
+        "items": [
+          {
+            "connection": "connection id from catalog",
+            "capability": "from catalog",
+            "ttlSeconds": "optional 10-3600"
+          }
+        ]
+      },
+      "response": {
+        "requestId": "uuid",
+        "approveUrl": "human opens this",
+        "pollUrl": "immediate poll endpoint",
+        "waitUrl": "long-poll endpoint (?wait=55); returns immediately on approval",
+        "wsUrl": "WebSocket endpoint (/v1/requests/:id/ws); pushes approval frame immediately",
+        "pollToken": "secret used only in Authorization: Bearer <pollToken>",
+        "code": "6-digit reference code (not required for approval)",
+        "expiresAt": "unix ms"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/v1/requests/:id",
+      "headers": {
+        "Authorization": "Bearer <pollToken>"
+      },
+      "query": {
+        "wait": "optional 1-55 seconds for HTTP long-poll (default 0 = immediate)"
+      },
+      "websocket": "GET /v1/requests/:id/ws (or Upgrade: websocket on /v1/requests/:id) with Authorization: Bearer <pollToken>",
+      "statuses": {
+        "200": "approved; includes one-time token vs_...",
+        "202": "pending",
+        "403": "denied",
+        "410": "expired, revoked, or already delivered"
+      }
+    },
+    "revoke": {
+      "method": "POST",
+      "path": "/v1/revoke",
+      "body": {
+        "token": "vs_..."
+      }
+    },
+    "relayCall": {
+      "method": "ANY allowed by capability",
+      "url": "<relay.url from connections[].relays[]>/v1/http/<connection>/<path>",
+      "headers": {
+        "X-Vault-Session": "vs_..."
+      },
+      "note": "Use a relay URL listed for the connection in /v1/catalog; a relay not assigned to that connection returns relay_not_allowed. A relay needs both its own relay secret and your active vs_... session token to obtain a credential plan from the vault. Credential is injected upstream; use only granted methods and paths. <path> is appended to the connection's basePath from /v1/catalog (Cloudflare often /client/v4/, so /v1/http/cloudflare/zones reaches https://api.cloudflare.com/client/v4/zones). Passing a path that already includes basePath is also accepted without double-prefixing. Error bodies are JSON {\"error\":\"denied\",\"reason\":\"...\"}; a 403 HTML Cloudflare error 1010 is an edge WAF/bot rejection, so set User-Agent or use curl."
+    },
+    "sqlQuery": {
+      "method": "POST",
+      "url": "https://relay.claimcheck.invalid/v1/sql/<connection>/query",
+      "headers": {
+        "X-Vault-Session": "vs_...",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "sql": "string or string[] (or statements: string[])",
+        "params": "optional array, only with a single sql string",
+        "maxRows": "optional 1-5000, default 1000"
+      },
+      "response": {
+        "results": [
+          {
+            "columns": "string[]",
+            "rows": "object[]",
+            "rowCount": "number",
+            "truncated": "boolean",
+            "command": "SELECT | INSERT | ..."
+          }
+        ]
+      },
+      "note": "Use a kind=postgres connection. Postgres connections expose a single write capability. SQL approvals require human approval in the browser; the DB role is the permission boundary."
+    }
+  },
+  "never": [
+    "Ask a human to paste a credential into chat",
+    "Try to approve your own request",
+    "Print, log, or commit pollToken or session token",
+    "Assume a missing connection can be created by an agent; a human admin adds it at /admin"
+  ]
+}

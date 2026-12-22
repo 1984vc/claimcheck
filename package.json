@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
+    "build:web": "node scripts/build-web.mjs",
     "build:relay": "node scripts/build-relay.mjs",
     "relay:start": "./dist/relay",
     "dev": "npm run build:client && wrangler dev -c wrangler.local.jsonc",

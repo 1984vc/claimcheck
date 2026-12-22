@@ -1,4 +1,4 @@
-package main
+package relay
 
 import (
 	"bytes"
@@ -202,6 +202,12 @@ func NewRelayServer(cfg Config) *RelayServer {
 		vault:  vault,
 		hub:    NewTunnelHub(vault, cfg),
 		client: client,
+	}
+}
+
+func (s *RelayServer) CloseAll() {
+	if s.hub != nil {
+		s.hub.CloseAll()
 	}
 }
 
