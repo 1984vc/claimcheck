@@ -552,25 +552,83 @@ p {
 
 .relay-connection-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 8px 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 8px;
   margin-top: 6px;
 }
 
+.field .relay-connection-option,
 .relay-connection-option {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  font-size: 13.5px;
+  gap: 10px;
+  width: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
   cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
 
-.relay-connection-option input {
+.field .relay-connection-option:hover,
+.relay-connection-option:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-elevated);
+}
+
+.field .relay-connection-option input[type="checkbox"],
+.relay-connection-option input[type="checkbox"] {
   width: 16px;
+  min-width: 16px;
   height: 16px;
-  margin: 2px 0 0;
-  flex-shrink: 0;
+  min-height: 16px;
+  margin: 1px 0 0;
+  padding: 0;
+  flex: 0 0 16px;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+  background: transparent;
   accent-color: var(--accent);
+  cursor: pointer;
+  appearance: auto;
+  -webkit-appearance: checkbox;
+}
+
+.field .relay-connection-option input[type="checkbox"]:hover,
+.field .relay-connection-option input[type="checkbox"]:focus {
+  border: 0;
+  box-shadow: none;
+}
+
+.relay-connection-option:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.relay-connection-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.relay-connection-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.relay-connection-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
 }
 
 .field-label {

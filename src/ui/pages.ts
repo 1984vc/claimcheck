@@ -437,7 +437,7 @@ function relayConnectionPicker(
   return `<div class="relay-connection-list">${connections
     .map(
       (connection) =>
-        `<label class="relay-connection-option"><input type="checkbox" name="connection" value="${escapeHtml(connection.id)}"${selected.has(connection.id) ? " checked" : ""}${disabled || connection.status !== "active" ? " disabled" : ""}> <span>${escapeHtml(connection.name)} <span class="mono subtle">${escapeHtml(connection.id)}</span></span></label>`,
+        `<label class="relay-connection-option"><input type="checkbox" name="connection" value="${escapeHtml(connection.id)}"${selected.has(connection.id) ? " checked" : ""}${disabled || connection.status !== "active" ? " disabled" : ""}><span class="relay-connection-text"><span class="relay-connection-name">${escapeHtml(connection.name)}</span><span class="relay-connection-meta mono">${escapeHtml(connection.id)} · ${escapeHtml(connection.service)}</span></span></label>`,
     )
     .join("")}</div>`;
 }
@@ -986,7 +986,7 @@ export function connectionDetailPage(
               <div class="relay-connection-list">
                 ${data.relays
                   .map(
-                    (relay) => `<label class="relay-connection-option"><input type="checkbox" name="relay" value="${escapeHtml(relay.id)}"${assignedRelays.has(relay.id) ? " checked" : ""}${relay.status !== "active" ? " disabled" : ""}> <span>${escapeHtml(relay.name)} ${relay.status !== "active" ? statusBadge(relay.status) : ""}<br><span class="mono subtle">${escapeHtml(relay.url || "no URL set")}</span></span></label>`,
+                    (relay) => `<label class="relay-connection-option"><input type="checkbox" name="relay" value="${escapeHtml(relay.id)}"${assignedRelays.has(relay.id) ? " checked" : ""}${relay.status !== "active" ? " disabled" : ""}><span class="relay-connection-text"><span class="relay-connection-name">${escapeHtml(relay.name)} ${relay.status !== "active" ? statusBadge(relay.status) : ""}</span><span class="relay-connection-meta mono">${escapeHtml(relay.url || "no URL set")}</span></span></label>`,
                   )
                   .join("")}
               </div>
@@ -1119,7 +1119,7 @@ export function accessPage(context: PageContext, data: AccessPageData): string {
             data.relays.length > 0
               ? `<div class="relay-connection-list">${data.relays
                   .map(
-                    (relay) => `<label class="relay-connection-option"><input type="checkbox" name="relay" value="${escapeHtml(relay.id)}"> <span>${escapeHtml(relay.name)}<br><span class="mono subtle">${escapeHtml(relay.url || "no URL set")}</span></span></label>`,
+                    (relay) => `<label class="relay-connection-option"><input type="checkbox" name="relay" value="${escapeHtml(relay.id)}"><span class="relay-connection-text"><span class="relay-connection-name">${escapeHtml(relay.name)}</span><span class="relay-connection-meta mono">${escapeHtml(relay.url || "no URL set")}</span></span></label>`,
                   )
                   .join("")}</div>
                  <span class="field-hint">Optional. Adds these relays to the selected connection's relay allowlist (relay access is per connection, not per user or group); existing relay assignments are kept.</span>`
