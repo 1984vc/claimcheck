@@ -291,15 +291,27 @@ function slugify(value: string): string {
 }
 
 async function viewConnectionForm(mode: "create" | "rotate", id?: string): Promise<void> {
-  let connection: { id: string; name: string; description: string; service: string; kind: string; version: number } | undefined;
+  let connection: { id: string; name: string; description: string; service: string; kind: string; version: number; requirePasskey?: boolean } | undefined;
+  let rotateSettings: Record<string, any> = {};
   if (mode === "rotate" && id) {
     const detail = await api(`/api/admin/connections/${encodeURIComponent(id)}`);
     const c = detail.connection;
-    connection = { id: c.id, name: c.name, description: c.description, service: c.service, kind: c.kind, version: c.currentVersion + 1 };
+    rotateSettings = (detail.settings ?? {}) as Record<string, any>;
+    connection = { id: c.id, name: c.name, description: c.description, service: c.service, kind: c.kind, version: c.currentVersion + 1, requirePasskey: c.requirePasskey };
   }
   const rotate = mode === "rotate" && connection;
   const initialKind = rotate ? connection!.kind : "http";
   const title = rotate ? `Rotate ${connection!.id}` : "Add connection";
+  const valueOr = (key: string, fallback: string): string => esc(rotate ? String(rotateSettings[key] ?? fallback) : fallback);
+  const capsDefault = "read: GET, HEAD, OPTIONS\nwrite: POST, PUT, PATCH, DELETE";
+  const capsValue = rotate && rotateSettings.capabilities ? formatCapabilities(rotateSettings.capabilities) : capsDefault;
+  const allowedHeaders = rotate && Array.isArray(rotateSettings.allowedRequestHeaders)
+    ? rotateSettings.allowedRequestHeaders.join(", ")
+    : "Accept, Content-Type, User-Agent";
+  const maxTtl = valueOr("maxTtlSeconds", "900");
+  const defaultTtl = valueOr("defaultTtlSeconds", "300");
+  const maxBody = valueOr("maxBodyBytes", initialKind === "postgres" ? "65536" : "5242880");
+  const requirePasskey = rotate ? Boolean(rotateSettings.requirePasskey ?? connection!.requirePasskey) : false;
   const content = `<div class="page-header">
       <div class="page-header-text">
         <div class="breadcrumb"><a href="/admin">Connections</a><span>/</span><span>${rotate ? esc(connection!.id) : "New"}</span></div>
@@ -336,34 +348,34 @@ async function viewConnectionForm(mode: "create" | "rotate", id?: string): Promi
         <div class="form-section" data-kind-field="http"${initialKind === "postgres" ? " hidden" : ""}>
           <div class="form-section-title">HTTP upstream & credential</div>
           <div class="field-grid">
-            <label class="field">API URL <input name="origin" type="url" placeholder="https://api.github.com"><span class="field-hint">Origin only; path is configured below.</span></label>
-            <label class="field">Base path <input name="basePath" value="/" placeholder="/"><span class="field-hint">Path prefix prepended to relayed paths.</span></label>
-            <label class="field">Credential header <input name="credentialHeader" value="Authorization" placeholder="Authorization"></label>
-            <label class="field">Scheme <input name="credentialScheme" value="Bearer" placeholder="Bearer"></label>
-            <label class="field">Credential secret <input name="credentialSecret" type="password" autocomplete="off" placeholder="Paste secret — sealed in this browser"><span class="field-hint">For HTTP Basic (Fly Registry), use scheme <span class="mono">Basic</span> and paste <span class="mono">base64("x:&lt;fly-token&gt;")</span>, not the raw token.</span></label>
+            <label class="field">API URL <input name="origin" type="url" value="${valueOr("origin", "")}" placeholder="https://api.github.com"><span class="field-hint">Origin only; path is configured below.</span></label>
+            <label class="field">Base path <input name="basePath" value="${valueOr("basePath", "/")}" placeholder="/"><span class="field-hint">Path prefix prepended to relayed paths.</span></label>
+            <label class="field">Credential header <input name="credentialHeader" value="${valueOr("credentialHeader", "Authorization")}" placeholder="Authorization"></label>
+            <label class="field">Scheme <input name="credentialScheme" value="${valueOr("credentialScheme", "Bearer")}" placeholder="Bearer"></label>
+            <label class="field">Credential secret <input name="credentialSecret" type="password" autocomplete="off" placeholder="${rotate ? "Paste the replacement secret — sealed in this browser" : "Paste secret — sealed in this browser"}"><span class="field-hint">For HTTP Basic (Fly Registry), use scheme <span class="mono">Basic</span> and paste <span class="mono">base64("x:&lt;fly-token&gt;")</span>, not the raw token.</span></label>
           </div>
-          <label class="field">Capabilities <textarea id="connection-capabilities" name="capabilities" rows="3" placeholder="read: GET, HEAD, OPTIONS&#10;write: POST, PUT, PATCH, DELETE">read: GET, HEAD, OPTIONS&#10;write: POST, PUT, PATCH, DELETE</textarea><span class="field-hint">One per line: <span class="mono">name: METHOD, METHOD</span>.</span></label>
-          <label class="field">Allowed request headers <input name="allowedRequestHeaders" value="Accept, Content-Type, User-Agent"></label>
+          <label class="field">Capabilities <textarea id="connection-capabilities" name="capabilities" rows="3" placeholder="read: GET, HEAD, OPTIONS&#10;write: POST, PUT, PATCH, DELETE">${esc(capsValue)}</textarea><span class="field-hint">One per line: <span class="mono">name: METHOD, METHOD</span>.</span></label>
+          <label class="field">Allowed request headers <input name="allowedRequestHeaders" value="${esc(allowedHeaders)}"></label>
         </div>
         <div class="form-section" data-kind-field="postgres"${initialKind === "postgres" ? "" : " hidden"}>
           <div class="form-section-title">Postgres upstream</div>
           <div class="field-grid">
-            <label class="field">Host <input name="pgHost" placeholder="db.example.com"></label>
-            <label class="field">Port <input name="pgPort" type="number" value="5432"></label>
-            <label class="field">Database <input name="pgDatabase" placeholder="postgres"></label>
-            <label class="field">User <input name="pgUser" placeholder="app_user"></label>
+            <label class="field">Host <input name="pgHost" value="${valueOr("host", "")}" placeholder="db.example.com"></label>
+            <label class="field">Port <input name="pgPort" type="number" value="${valueOr("port", "5432")}"></label>
+            <label class="field">Database <input name="pgDatabase" value="${valueOr("database", "")}" placeholder="postgres"></label>
+            <label class="field">User <input name="pgUser" value="${valueOr("user", "")}" placeholder="app_user"></label>
             <label class="field">Password <input name="pgPassword" type="password" autocomplete="off"></label>
-            <label class="field">SSL mode <select name="pgSslMode"><option value="verify-full">verify-full</option><option value="require">require</option><option value="disable">disable</option></select></label>
-            <label class="field">Timeout ms <input name="timeoutMs" type="number" value="15000"></label>
+            <label class="field">SSL mode <select name="pgSslMode"><option value="verify-full"${rotate && String(rotateSettings.sslMode ?? "verify-full") === "verify-full" ? " selected" : ""}>verify-full</option><option value="require"${rotate && rotateSettings.sslMode === "require" ? " selected" : ""}>require</option><option value="disable"${rotate && rotateSettings.sslMode === "disable" ? " selected" : ""}>disable</option></select></label>
+            <label class="field">Timeout ms <input name="timeoutMs" type="number" value="${valueOr("timeoutMs", "15000")}"></label>
           </div>
         </div>
         <div class="form-section">
           <div class="form-section-title">Limits & approval</div>
           <div class="field-grid">
-            <label class="field">Max TTL seconds <input name="maxTtlSeconds" type="number" value="900" min="60" max="3600"></label>
-            <label class="field">Default TTL seconds <input name="defaultTtlSeconds" type="number" value="300" min="60" max="3600"></label>
-            <label class="field">Max body bytes <input name="maxBodyBytes" type="number" value="${initialKind === "postgres" ? "65536" : "5242880"}"></label>
-            <label class="field checkbox-field"><input name="requirePasskey" type="checkbox"> <span>Require a passkey at approval</span></label>
+            <label class="field">Max TTL seconds <input name="maxTtlSeconds" type="number" value="${maxTtl}" min="60" max="3600"></label>
+            <label class="field">Default TTL seconds <input name="defaultTtlSeconds" type="number" value="${defaultTtl}" min="60" max="3600"></label>
+            <label class="field">Max body bytes <input name="maxBodyBytes" type="number" value="${maxBody}"></label>
+            <label class="field checkbox-field"><input name="requirePasskey" type="checkbox"${requirePasskey ? " checked" : ""}> <span>Require a passkey at approval</span></label>
           </div>
         </div>
         <div class="form-actions">
@@ -463,6 +475,12 @@ function parseCapabilities(raw: string): Record<string, { methods: string[]; ris
   }
   if (Object.keys(out).length === 0) throw new Error("at least one capability is required");
   return out;
+}
+
+function formatCapabilities(raw: Record<string, any>): string {
+  return Object.entries(raw)
+    .map(([name, info]: [string, any]) => `${name}: ${(Array.isArray(info?.methods) ? info.methods : []).join(", ")}`)
+    .join("\n");
 }
 
 async function submitConnectionForm(form: HTMLFormElement): Promise<void> {

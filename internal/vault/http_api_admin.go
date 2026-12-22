@@ -215,6 +215,32 @@ func (a *App) handleAdminConnectionDetail(w http.ResponseWriter, r *http.Request
 	if currentVersion != nil && currentVersion.RequirePasskey != 0 {
 		requirePasskey = true
 	}
+	var rotateSettings map[string]any
+	if currentVersion != nil && a.keyring != nil {
+		if body, err := a.keyring.DecryptRecord(currentVersion.Envelope, id, currentVersion.Version, connection.Service, connection.Kind, a.cfg.BlockedHosts()); err == nil && body != nil {
+			rotateSettings = map[string]any{
+				"kind": body.Kind, "service": body.Service,
+				"maxTtlSeconds": body.MaxTtlSeconds, "defaultTtlSeconds": body.DefaultTtlSeconds,
+				"maxBodyBytes": body.MaxBodyBytes, "requirePasskey": body.RequirePasskey,
+				"capabilities": body.Capabilities, "allowedRequestHeaders": body.AllowedRequestHeaders,
+			}
+			if body.Kind == "postgres" {
+				rotateSettings["host"] = body.Host
+				rotateSettings["port"] = body.Port
+				rotateSettings["database"] = body.Database
+				rotateSettings["user"] = body.User
+				rotateSettings["sslMode"] = body.SSLMode
+				rotateSettings["timeoutMs"] = body.TimeoutMs
+			} else {
+				rotateSettings["origin"] = body.Origin
+				rotateSettings["basePath"] = body.BasePath
+				if body.Injection != nil {
+					rotateSettings["credentialHeader"] = body.Injection.Header
+					rotateSettings["credentialScheme"] = body.Injection.Scheme
+				}
+			}
+		}
+	}
 	permissions, err := a.store.ListPermissions(r.Context(), id)
 	if err != nil {
 		writeStoreError(w, err)
@@ -247,6 +273,7 @@ func (a *App) handleAdminConnectionDetail(w http.ResponseWriter, r *http.Request
 			"service": connection.Service, "kind": connection.Kind, "status": connection.Status,
 			"currentVersion": connection.CurrentVersion, "requirePasskey": requirePasskey,
 		},
+		"settings":         rotateSettings,
 		"versions":         versionList,
 		"permissions":      permissions,
 		"relays":           relayList,
