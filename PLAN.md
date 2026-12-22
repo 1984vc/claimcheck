@@ -5,16 +5,21 @@
 > implementation guide and it describes an earlier OAuth provider and
 > two-Worker topology that were not used. For the current architecture,
 > deployment, agent API, and security model, use
-> [README.md](./README.md), [docs/KEY_MANAGEMENT.md](./docs/KEY_MANAGEMENT.md),
-> and [SECURITY.md](./SECURITY.md). Where this file disagrees with those, those
+> [README.md](./README.md), [docs/FLY_GRANT.md](./docs/FLY_GRANT.md),
+> [docs/KEY_MANAGEMENT.md](./docs/KEY_MANAGEMENT.md), and
+> [SECURITY.md](./SECURITY.md). Where this file disagrees with those, those
 > documents win.
 >
-> **What shipped instead:** one Worker codebase with `combined`, `vault`, and
-> `proxy` roles (combined by default); Cloudflare Access + Google Workspace (or
-> another IdP) as the human gate; browser-side HPKE sealing; D1 registry; Durable
-> Object sessions with one-time `vs_...` delivery; HTTP and Postgres SQL relay;
-> agent login/catalog tokens (`va_...`) with a hosted CLI and automatic
-> waiting; WebAuthn passkeys; and the admin/account/approval UI.
+> **What shipped instead:** one Go codebase in `cmd/claimcheck` with `vault`,
+> `relay`, and `combined` roles; Postgres storage (Fly Managed Postgres for the
+> grant vault) with an embedded TypeScript UI; Cloudflare Tunnel + Access as the
+> human gate; browser-side HPKE sealing; Postgres row locks and `LISTEN`/`NOTIFY`
+> for one-time `vs_...` delivery and long-poll/WebSocket wakeups; HTTP and
+> Postgres SQL relay plus a Postgres wire tunnel; agent login/catalog tokens
+> (`va_...`) with a hosted CLI and automatic waiting; WebAuthn passkeys; and the
+> admin/account/approval UI. The original Cloudflare Worker implementation
+> remains in `src/` for the legacy deployment; the earlier two-Worker topology
+> described below was not used.
 
 Status: historical revision 5 design document. See README.md for the
 implemented behavior and tests.
@@ -108,13 +113,13 @@ This supports many connections, credentials larger than 1 KB, immediate addition
 
 `vault` is on the request path for every proxy call. That is deliberate: it means the proxy holds neither the key nor any stored secret, and all grant checks happen in one place. The cost is an extra internal round trip per call and the vault being a critical dependency. If the vault or the binding fails, the proxy denies.
 
-The credential-release RPC is exposed **only** through a dedicated Cloudflare `WorkerEntrypoint` class bound privately to `vault-proxy`. It is never mounted on `vault`'s public `fetch()` handler, so a routing bug on `grant.example.com` cannot expose it to the internet. A global emergency kill switch (checked on every authorize call) allows an operator to halt all proxy traffic immediately without a deploy.
+The credential-release RPC is exposed **only** through a dedicated Cloudflare `WorkerEntrypoint` class bound privately to `vault-proxy`. It is never mounted on `vault`'s public `fetch()` handler, so a routing bug on `claimcheck.example.com` cannot expose it to the internet. A global emergency kill switch (checked on every authorize call) allows an operator to halt all proxy traffic immediately without a deploy.
 
 `vault-proxy` never accepts browser cookies, never enables CORS, strips `Set-Cookie` from upstream responses, and sets `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox` on all responses so untrusted upstream content cannot execute scripts or plant cookies on the proxy origin. Requests missing `X-Vault-Session` are rejected immediately with a plain JSON `401`.
 
 ## 4. The admin UI
 
-A small section of `vault` at `grant.example.com/admin`, protected separately from the normal user and approver pages.
+A small section of `vault` at `claimcheck.example.com/admin`, protected separately from the normal user and approver pages.
 
 - **Who gets in:** an explicit allowlist of user IDs (`sub` claims) from `auth.example.com`, requiring a verified **Google** sign-in (`provider === "google"`; email magic-link sessions are rejected across all of `vault`, including `/approve` and `/admin`). It is not granted by the ordinary app roles and not shared with the approver list. Start with one configured admin. Write actions in `/admin` (adding/rotating/revoking connections, editing ACLs, suspending users) require **fresh authentication** (`iat` within 15 minutes), redirecting through `auth.example.com` to re-verify if stale.
 - **What it shows:** a list of connections with label, kind, current version, status, and creation time; a connection page with public metadata, versions, active sessions, and revoke/rotate actions. Never a credential value.
@@ -273,7 +278,7 @@ The browser never sees the session token. TTLs start at approval. Routing by the
 ### A proxy call
 
 ```text
-POST https://relay.example.com/v1/http/github/repos/acme/site/issues
+POST https://relay.claimcheck.example.com/v1/http/github/repos/acme/site/issues
 X-Vault-Session: vs_<sessionId>.<secret>
 Authorization: placeholder-for-the-sdk
 ```
@@ -285,7 +290,7 @@ Authorization: placeholder-for-the-sdk
 
 HTTP gateway hardening rules:
 
-- **SSRF protection:** upstream connections must use `https://` only. Reject IP literals, `localhost`, `.local`/`.internal`, RFC1918/loopback/link-local/ULA ranges, and the vault's own hosts (`grant.example.com`, `relay.example.com`, `auth.example.com`), validated both when an admin saves a connection and when `vault` builds a plan.
+- **SSRF protection:** upstream connections must use `https://` only. Reject IP literals, `localhost`, `.local`/`.internal`, RFC1918/loopback/link-local/ULA ranges, and the vault's own hosts (`claimcheck.example.com`, `relay.claimcheck.example.com`, `auth.example.com`), validated both when an admin saves a connection and when `vault` builds a plan.
 - **Strict path validation:** reject any raw path containing `..`, `%2e`, `%2f`, `%5c`, `\`, `%00`, or ASCII control characters. Construct the target URL from the sealed `origin + basePath` plus validated path segments (never raw string concatenation) and assert `target.origin === sealed.origin` and segment-boundary `target.pathname.startsWith(sealed.basePath)`.
 - **Header filtering:** never forward `Host`, `Authorization`, `Cookie`, `Proxy-*`, `X-Vault-*`, `CF-*`, `X-Forwarded-*`, `Forwarded`, `True-Client-IP`, `X-Real-IP`, `Origin`, `Referer`, hop-by-hop headers, **method-override headers** (`X-HTTP-Method-Override`, `X-Method-Override`), or the connection's own configured injection header (case-insensitive). Prefer a safe outbound header allowlist (`Accept`, `Accept-Encoding`, `Content-Type`, `If-Match`, `If-None-Match`, `User-Agent`) plus per-connection configured extra headers (e.g. `X-GitHub-Api-Version`).
 - **Read vs. write:** `read` permits only `GET`, `HEAD`, and `OPTIONS` (never `POST`, so GraphQL endpoints require `write` or a dedicated read-only upstream token). Where an upstream supports scoped tokens, prefer separate read-only and write-capable connections rather than relying on HTTP method filtering alone.
@@ -335,13 +340,13 @@ PostgreSQL comes first using a Workers-compatible driver over outbound TCP socke
 
 ### Identity and access
 
-`auth.example.com` supplies identity through OAuth Authorization Code + PKCE. Add `https://grant.example.com/auth/callback`. `vault` keeps a host-only session cookie and verifies issuer, audience, signature, expiry, and verified email. Users are keyed by the stable `sub` claim. Direct permissions, groups, and group memberships live in D1 and are managed in the admin UI. The admin allowlist is deployment configuration, separate from and narrower than the ACL, and is not editable through the UI.
+`auth.example.com` supplies identity through OAuth Authorization Code + PKCE. Add `https://claimcheck.example.com/auth/callback`. `vault` keeps a host-only session cookie and verifies issuer, audience, signature, expiry, and verified email. Users are keyed by the stable `sub` claim. Direct permissions, groups, and group memberships live in D1 and are managed in the admin UI. The admin allowlist is deployment configuration, separate from and narrower than the ACL, and is not editable through the UI.
 
 The proxy has no user cookies and no browser-facing administration. Its only caller-facing API takes a session token.
 
 ### Cloudflare layout
 
-Use the dedicated Cloudflare account for both Workers, with a delegated zone such as `grant.example.com`: `grant.example.com` for the control plane and admin UI, `relay.example.com` for the data plane.
+Use the dedicated Cloudflare account for both Workers, with a delegated zone such as `claimcheck.example.com`: `claimcheck.example.com` for the control plane and admin UI, `relay.claimcheck.example.com` for the data plane.
 
 - Cloudflare Secrets Store: the vault record key(s), bound only to `vault`.
 - D1: sealed connection records, catalog metadata, users, groups, group memberships, permissions, and audit index.

@@ -14,8 +14,8 @@
   },
   // Replace the example hosts and IDs below with your own zone/account values.
   "routes": [
-    { "pattern": "grant.example.com", "custom_domain": true },
-    { "pattern": "relay.example.com", "custom_domain": true }
+    { "pattern": "claimcheck.example.com", "custom_domain": true },
+    { "pattern": "relay.claimcheck.example.com", "custom_domain": true }
   ],
   "d1_databases": [
     {
@@ -48,13 +48,13 @@
   "vars": {
     "ENVIRONMENT": "production",
     "VAULT_ROLE": "combined",
-    "VAULT_PUBLIC_URL": "https://grant.example.com",
-    "PROXY_PUBLIC_URL": "https://relay.example.com",
-    "VAULT_PUBLIC_HOST": "grant.example.com",
-    "PROXY_PUBLIC_HOST": "relay.example.com",
-    "BLOCKED_UPSTREAM_HOSTS": "grant.example.com,relay.example.com",
-    "WEBAUTHN_RP_ID": "grant.example.com",
-    "WEBAUTHN_ORIGIN": "https://grant.example.com",
+    "VAULT_PUBLIC_URL": "https://claimcheck.example.com",
+    "PROXY_PUBLIC_URL": "https://relay.claimcheck.example.com",
+    "VAULT_PUBLIC_HOST": "claimcheck.example.com",
+    "PROXY_PUBLIC_HOST": "relay.claimcheck.example.com",
+    "BLOCKED_UPSTREAM_HOSTS": "claimcheck.example.com,relay.claimcheck.example.com",
+    "WEBAUTHN_RP_ID": "claimcheck.example.com",
+    "WEBAUTHN_ORIGIN": "https://claimcheck.example.com",
     "ACCESS_TEAM_DOMAIN": "https://<your-team>.cloudflareaccess.com",
     "ACCESS_AUD": "<access-app-audience-tag>",
     "ADMIN_EMAILS": "admin@example.com",

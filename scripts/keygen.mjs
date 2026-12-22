@@ -25,6 +25,6 @@ const key = {
 };
 console.log(`VAULT_KEY_CURRENT='${JSON.stringify(key)}'`);
 console.log("");
-console.log("Store this as the encrypted Worker secret VAULT_KEY_CURRENT (or in a local .dev.vars secret).");
-console.log("Never commit, paste into chat, or pass with wrangler --value.");
+console.log("Store this as VAULT_KEY_CURRENT (Fly secret for the Go vault, or a local development secret).");
+console.log("Never commit, paste into chat, or pass a key on the command line.");
 console.log("Rotation runbook: docs/KEY_MANAGEMENT.md (keep the old key as VAULT_KEY_PREVIOUS during rotation).");

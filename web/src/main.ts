@@ -702,7 +702,7 @@ async function viewRelays(): Promise<void> {
       <form id="relay-create-form">
         <div class="field-grid">
           <label class="field">Relay name<input name="name" required maxlength="120" placeholder="e.g. fly-claimcheck-relay-sjc"><span class="field-hint">Published in the agent catalog with the relay URL. The generated token is displayed once.</span></label>
-          <label class="field">Relay URL<input name="url" type="url" required maxlength="500" placeholder="https://relay.example.com"><span class="field-hint">Public base URL agents use to reach this relay (no path needed).</span></label>
+          <label class="field">Relay URL<input name="url" type="url" required maxlength="500" placeholder="https://relay.claimcheck.example.com"><span class="field-hint">Public base URL agents use to reach this relay (no path needed).</span></label>
         </div>
         <div class="field"><span class="field-label">Credentials this relay may relay</span>${connectionPicker(connections, new Set())}<span class="field-hint">Only selected connections can be relayed by this relay. You can change this later.</span></div>
         <div class="form-actions"><button class="button primary" type="submit">${ICONS.plus}<span>Create relay</span></button></div>
@@ -759,7 +759,7 @@ async function viewRelayDetail(id: string): Promise<void> {
         ? `<form id="relay-edit-form">
             <div class="field-grid">
               <label class="field">Relay name<input name="name" required maxlength="120" value="${esc(relay.name)}"></label>
-              <label class="field">Relay URL<input name="url" type="url" required maxlength="500" value="${esc(relay.url)}" placeholder="https://relay.example.com"></label>
+              <label class="field">Relay URL<input name="url" type="url" required maxlength="500" value="${esc(relay.url)}" placeholder="https://relay.claimcheck.example.com"></label>
             </div>
             <div class="field"><span class="field-label">Credentials this relay may relay</span>${connectionPicker(connections, selected)}<span class="field-hint">Assignments are many-to-many: this relay can relay several credentials, and one credential can be relayed by several relays.</span></div>
             <div class="form-actions"><button class="button primary" type="submit">Save relay settings</button></div>

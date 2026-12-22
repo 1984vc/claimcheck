@@ -2,7 +2,7 @@
   "name": "claimcheck",
   "version": "0.1.0",
   "type": "module",
-  "description": "Cloudflare-native credential vault and egress proxy: one Worker codebase, runnable as vault, proxy, or combined.",
+  "description": "Human-approved credential broker and egress proxy for agents: unified Go vault/relay with Postgres and TypeScript UI.",
   "license": "MIT",
   "scripts": {
     "build:client": "node scripts/build-client.mjs",

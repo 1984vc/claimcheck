@@ -7,7 +7,7 @@
  *
  * Required env:
  *   VAULT_SESSION         one-time vs_... session granting write access to the Cloudflare API
- *   VAULT_RELAY_URL       relay origin, e.g. https://relay.example.com
+ *   VAULT_RELAY_URL       relay origin, e.g. https://relay.claimcheck.example.com
  *   VAULT_CONNECTION      connection id for a Cloudflare account with Workers deploy access
  *   CLOUDFLARE_ACCOUNT_ID target Cloudflare account id
  */

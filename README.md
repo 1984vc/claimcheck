@@ -16,7 +16,9 @@
 </p>
 
 <p align="center">
-  <img alt="Cloudflare Workers" src="https://img.shields.io/badge/Cloudflare-Workers-F38020">
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.27%2B-00ADD8">
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16%2B-4169E1">
+  <img alt="Cloudflare Access" src="https://img.shields.io/badge/Cloudflare-Access-F38020">
   <img alt="Node.js 22.12 or newer" src="https://img.shields.io/badge/Node.js-22.12%2B-5FA04E">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea043">
   <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-ffb000">
@@ -27,22 +29,25 @@
   <a href="#screenshots">Screenshots</a> •
   <a href="#how-it-works">How it works</a> •
   <a href="#cli-and-api">CLI and API</a> •
-  <a href="#deploying-to-cloudflare">Deploy</a> •
+  <a href="#deploying">Deploy</a> •
   <a href="#project-layout">Layout</a> •
   <a href="#development">Development</a>
 </p>
 
-Claimcheck is a Cloudflare-native credential broker and egress proxy for agents.
-Instead of giving an agent a long-lived API key, a human approves an explicit
-request in a browser, and the agent receives a short-lived session token that
-can call upstream services only through the relay. The relay injects the stored
+Claimcheck is a credential broker and egress proxy for agents. Instead of handing
+an agent a long-lived API key or database password, a human approves an explicit
+request in a browser, and the agent receives a short-lived session token that can
+call upstream services only through a relay. The relay injects the stored
 credential; the agent never sees the raw secret.
 
-It is a replacement for a self-hosted agent vault (inspired by Infisical Agent
-Vault) built on Cloudflare Workers, D1, Durable Objects, and Cloudflare Access.
-The vault, UI, approvals, and sealed credentials live on Cloudflare; the
-stateless relay can run as a Worker or as a standalone Go service, for example
-on Fly.io.
+The active implementation is one Go codebase (`cmd/claimcheck`) with three
+runtime roles: `vault`, `relay`, and `combined`. The vault holds the record key
+and Postgres access, serves the embedded TypeScript UI and agent API, and is
+reached through Cloudflare Tunnel + Access on Fly.io. The relay holds no keys and
+no database credentials, asks the vault to authorize each request, and exposes
+only a minimal public surface. The original Cloudflare Worker implementation
+(`src/`, `wrangler.example.jsonc`, D1 `migrations/`) remains in the repository for
+the legacy Worker deployment; new deployments should use the unified Go service.
 
 <details>
 <summary>Contents</summary>
@@ -51,11 +56,10 @@ on Fly.io.
 - [Use it when, and when not to](#use-it-when-and-when-not-to)
 - [Quick start](#quick-start)
 - [How it works](#how-it-works)
-- [Why Cloudflare-native](#why-cloudflare-native)
 - [CLI and API](#cli-and-api)
-- [Deploying to Cloudflare](#deploying-to-cloudflare)
+- [Deploying](#deploying)
 - [Configuration reference](#configuration-reference)
-- [Security notes and design deviations](#security-notes-and-design-deviations)
+- [Security notes and design decisions](#security-notes-and-design-decisions)
 - [Project layout](#project-layout)
 - [Development](#development)
 - [License](#license)
@@ -83,10 +87,11 @@ Use it when you want:
   the approval page shows exactly what is being requested, and items can require
   a fresh passkey assertion.
 - **To add or rotate credentials without redeploying the relay.** The sealed
-  connection lives in D1; the Worker reads it at request time and existing
+  connection lives in Postgres; the vault reads it at request time and existing
   sessions stay pinned to the version they were approved against.
-- **A Cloudflare-native deployment.** One Worker codebase serves the vault,
-  relay, admin UI, and agent API using D1, Durable Objects, and Access.
+- **A small, auditable deployment.** One Go codebase serves vault, relay, or both;
+  the UI is TypeScript embedded in the binary; Postgres is the only datastore;
+  Cloudflare Access provides the human identity gate.
 
 Do not use it when you need:
 
@@ -94,67 +99,85 @@ Do not use it when you need:
   a relay, not a secret dispenser, and there is no reveal endpoint.
 - **Proof-of-possession tokens.** `vs_...` session tokens are bearer tokens
   today. Keep TTLs short and revoke them when done.
-- **A compliance-certified audit pipeline.** Audit events are stored in D1;
+- **A compliance-certified audit pipeline.** Audit events are stored in Postgres;
   queues-based audit shipping and external SIEM export are not built yet.
 
 ## Quick start
 
-Requires Node.js 22.12 or newer. Everything below runs locally against a local
-D1 database and never touches a production binding.
+Requires Node.js 22.12+, Go 1.27+, and a PostgreSQL database. Everything below
+runs locally and never touches production.
 
 ```sh
 npm install
-cp .dev.vars.example .dev.vars && npm run keygen
-# paste the VAULT_KEY_CURRENT JSON value into .dev.vars
-npx wrangler d1 migrations apply claimcheck --local -c wrangler.local.jsonc
-npm run dev
+npm run build:web
+
+# Point this at a local Postgres database.
+export DATABASE_URL="postgres://localhost/claimcheck?sslmode=disable"
+
+# Generate a local record key, then export the JSON value.
+export VAULT_KEY_CURRENT="$(go run ./cmd/claimcheck keygen --id kYYYYMMDD)"
+
+# Local development auth (ignored outside development/test).
+export ENVIRONMENT=development
+export DEV_AUTH_EMAIL=admin@example.com
+export ADMIN_EMAILS=admin@example.com
+export VAULT_PUBLIC_URL=http://localhost:8080
+export VAULT_PUBLIC_HOST=localhost
+export PROXY_PUBLIC_URL=http://localhost:8080
+export PROXY_PUBLIC_HOST=localhost
+
+go run ./cmd/claimcheck
 ```
 
-Open <http://localhost:8787/admin>. Local development uses
-`wrangler.local.jsonc` and listens on port 8787. The first page you see is the
-admin UI signed in as the `DEV_AUTH_EMAIL` address from `.dev.vars`.
+Open <http://localhost:8080/admin>. The Go vault applies its embedded Postgres
+migrations on startup. The default role is `vault`; use `CLAIMCHECK_ROLE=combined`
+to serve a local relay in the same process.
+
+For checks:
+
+```sh
+go test ./...
+npm run test:relay
+npm test          # legacy Worker/unit/WebAuthn/Access tests
+npm run typecheck
+```
 
 > [!NOTE]
 > Local development and tests accept `DEV_AUTH_EMAIL` or the `X-Dev-Email`
 > request header instead of a Cloudflare Access JWT. That fallback is rejected
 > when `ENVIRONMENT=production`.
 
-For checks:
-
-```sh
-npm test          # unit, WebAuthn, Access JWT, and end-to-end Worker tests
-npm run typecheck
-```
-
 ## How it works
-
-In the default combined mode, one Worker serves both the Access-protected vault
-hostname and the public relay hostname. Split mode separates the same code into
-a vault Worker and a stateless proxy Worker.
 
 ```mermaid
 flowchart LR
-  Admin["Admin browser"] -->|"HPKE sealed upload"| Vault["Vault Worker<br/>/admin, /approve"]
+  Admin["Admin browser"] -->|"HPKE sealed upload"| Vault["Vault (Go)<br/>/admin, /approve, /v1"]
   Agent["Agent"] -->|"va_... catalog token"| Vault
-  Human["Human"] -->|"Cloudflare Access"| Vault
-  Vault --> D1[("D1<br/>connections, ACLs, tokens, audit")]
-  Vault --> Sessions[("VaultSession DO<br/>requests, grants, one-time tokens")]
-  Agent -->|"vs_... session token"| Relay["Relay Worker or Go<br/>/v1/http, /v1/sql, /v1/pg"]
+  Human["Human"] -->|"Cloudflare Access"| Tunnel["Cloudflare Tunnel"]
+  Tunnel --> Vault
+  Vault --> DB[("Postgres<br/>connections, ACLs, tokens, sessions, audit")]
+  Agent -->|"vs_... session token"| Relay["Relay (Go)<br/>/v1/http, /v1/sql, /v1/pg"]
   Relay -->|"authorize"| Vault
   Relay -->|"injected credential"| Upstream["Upstream API or Postgres"]
 ```
 
-- **Vault Worker.** Serves the admin UI, approval pages, account pages, and agent
-  API. It verifies Cloudflare Access JWTs and coordinates requests through
-  Durable Objects.
-- **Relay.** Handles `/v1/http/*` and `/v1/sql/*`. It forwards an HTTP request or
-  runs a Postgres query only after the vault returns an allow plan, then injects
-  the sealed upstream credential. In split mode it exposes no admin surface and
-  has no D1, Durable Object, or key binding.
-- **D1.** Stores the sealed connection registry, public metadata, users, ACLs,
-  groups, audit events, agent tokens, and rate limits.
-- **Durable Object.** `VaultSession` owns each request's approval state,
-  item-level grants, one-time token delivery, expiry, and revocation.
+- **Vault (`CLAIMCHECK_ROLE=vault`).** Serves the embedded TypeScript UI,
+  approval pages, account pages, `/v1/*` agent API, and
+  `POST /v1/relay/authorize`. It owns the record key, Postgres connection, Access
+  verification, WebAuthn state, and session state. On Fly it has no public IP;
+  traffic arrives through Cloudflare Tunnel.
+- **Relay (`CLAIMCHECK_ROLE=relay`).** Handles `/v1/http/*`, `/v1/sql/*`, and
+  `/v1/pg/*`. It forwards an HTTP request or runs a Postgres query only after the
+  vault returns an allow plan, then injects the sealed upstream credential. It
+  has no database connection, no record key, and no admin surface.
+- **Postgres.** Stores the sealed connection registry, public metadata, users,
+  ACLs, groups, audit events, agent tokens, relays, rate limits, and session
+  rows. The vault applies migrations embedded in the binary at startup.
+- **Sessions.** A session row is locked in Postgres for atomic one-time token
+  delivery. Long-poll waiters and WebSocket clients wake through Postgres
+  `LISTEN`/`NOTIFY`.
+- **Combined (`CLAIMCHECK_ROLE=combined`).** Runs both roles in one process for
+  local development and testing.
 
 ### Agent lifecycle
 
@@ -162,8 +185,8 @@ flowchart LR
 sequenceDiagram
     participant A as Agent
     participant H as Human
-    participant V as Vault Worker
-    participant R as Relay Worker
+    participant V as Vault (Go)
+    participant R as Relay (Go)
     participant U as Upstream
 
     A->>V: POST /v1/login {label}
@@ -215,31 +238,31 @@ release. Removing a permission or group membership, or suspending a user, stops
 existing sessions on the next call. An admin kill switch halts proxy
 authorization immediately.
 
-The request's Durable Object delivers the one-time `vs_...` token once, storing
+The vault's session manager delivers the one-time `vs_...` token once, storing
 only its SHA-256 hash, then enforces expiry and revocation. Token holders can
 revoke their own session, and admins can revoke sessions from the admin UI.
 
 ### Write-only connections
 
 An admin adds or rotates a connection in `/admin`. The browser gets only the
-current public key from `/admin/api/seal-key`, then seals the connection JSON
+current public key from `/api/admin/seal-key`, then seals the connection JSON
 with HPKE (RFC 9180: X25519 / HKDF-SHA256 / AES-256-GCM) before uploading it.
 AAD binds the ciphertext to `(connection id, version, service, kind, key id)`.
 
-D1 stores the sealed version and public metadata: name, service, capabilities,
-TTL limits, `requirePasskey`, and timestamps. Existing sessions stay pinned to
-the version they were approved against until expiry or revocation. There is no
-endpoint that reveals a stored credential. See
+Postgres stores the sealed version and public metadata: name, service,
+capabilities, TTL limits, `requirePasskey`, and timestamps. Existing sessions
+stay pinned to the version they were approved against until expiry or
+revocation. There is no endpoint that reveals a stored credential. See
 [Encryption key management](./docs/KEY_MANAGEMENT.md) for key setup, rotation,
 rollback, and recovery.
 
 ### Human gate: Cloudflare Access
 
-The vault host is an Access-protected self-hosted application. Configure an
-Access policy for the people who may use the vault (for example, a Google
-Workspace email-domain policy). The Worker verifies the
-`Cf-Access-Jwt-Assertion` header on every human route (signature, issuer,
-audience, expiry, and `iat`) and fails closed when Access is not configured.
+The vault host is an Access-protected application. Configure an Access policy
+for the people who may use the vault (for example, a Google Workspace email
+domain policy). The Go vault verifies the `Cf-Access-Jwt-Assertion` header on
+every human route (signature, issuer, audience, expiry, and `iat`) and fails
+closed when Access is not configured.
 
 `/admin` also requires an identity on the separate `ADMIN_EMAILS` / `ADMIN_SUBS`
 allowlist. Sensitive admin writes and passkey enrollment/removal require a
@@ -257,15 +280,14 @@ double-prefixing.
 The relay filters caller headers, refuses redirects, strips
 `Set-Cookie`/CORS/hop-by-hop headers, caps body size and time, returns
 `no-store` responses, and requires HTTPS DNS names checked against SSRF and
-path-traversal rules. In combined mode the data plane is served only on the
-relay hostname.
+path-traversal rules.
 
 The admin UI includes quick presets for **Fly Machines** (`https://api.machines.dev/v1/`, Bearer auth) and **Fly Registry** (`https://registry.fly.io/v2/`, Basic auth).
 
 For `kind: "postgres"` connections, use the SQL endpoint:
 
 ```http
-POST https://relay.example.com/v1/sql/{connection}/query
+POST https://relay.claimcheck.example.com/v1/sql/{connection}/query
 X-Vault-Session: vs_<sessionId>.<secret>
 Content-Type: application/json
 
@@ -283,9 +305,9 @@ read-only SQL mode; use a least-privilege database role as the permission
 boundary.
 
 For full PostgreSQL sessions (`psql`, ORMs, `pg_dump`, transactions, extended
-query protocol, `COPY`), the standalone Go relay also exposes a WebSocket
-wire tunnel at `GET /v1/pg/{connection}` (WebSocket upgrade). The hosted CLI
-wraps it in a loopback-only local listener:
+query protocol, `COPY`), the Go relay also exposes a WebSocket wire tunnel at
+`GET /v1/pg/{connection}` (WebSocket upgrade). The hosted CLI wraps it in a
+loopback-only local listener:
 
 ```sh
 # after approving a Postgres write grant:
@@ -299,83 +321,48 @@ psql "postgresql://claimcheck@127.0.0.1:5433/postgres?sslmode=disable"
 
 Each local client connection gets its own WSS tunnel authenticated with the
 active `vs_...` session token (sent in the first WebSocket text frame, or via
-`X-Vault-Session`). The Fly relay authorizes the connection with the vault in
+`X-Vault-Session`). The relay authorizes the connection with the vault in
 `mode: "tunnel"` using the same Postgres `write` capability, connects to
 Postgres with the sealed credentials and TLS mode, performs the upstream
 PostgreSQL authentication handshake (`SCRAM-SHA-256`, MD5, or cleartext), and
 then forwards raw protocol bytes. The database password never reaches the dev
 box. Tunnels are bound by the grant expiry, re-checked for revocation/kill
 switch every 30 seconds, and close cleanly on client disconnect or idle
-timeout. This endpoint is relay-only; the Cloudflare Worker returns `501`
-`tunnel_unsupported_on_worker`.
+timeout. The legacy Worker relay returns `501` `tunnel_unsupported_on_worker`
+for this endpoint.
 
 ### Roles and host separation
 
-`VAULT_ROLE` selects one of three runtime roles; production usually runs one
-`combined` Worker:
+`CLAIMCHECK_ROLE` selects one of three runtime roles:
 
-- **`combined`** (default): one Worker serves the Access-protected vault
-  hostname and the public relay hostname. Vault routes and `/v1/http/*` /
-  `/v1/sql/*` are separated by hostname.
-- **`vault`**: control plane and the private `VaultRpc` credential-release RPC
-  only. Owns D1, Durable Objects, and the record key.
-- **`proxy`**: data plane only, calling the vault over a private service
-  binding. A proxy-only deployment needs no D1, Durable Object, or key binding.
-- **Standalone Go relay**: a Go service in `relay/`, running in a container or
-  VM. It implements the HTTP/SQL data plane and terminates Postgres wire
-  tunnels. It calls the vault's HTTP relay endpoint
-  (`POST /v1/relay/authorize`) with its own per-relay secret provisioned and
-  revocable in the admin UI (`Admin → Relays`). Each relay also has a public
-  name and base URL, and is explicitly assigned the connections it may relay
-  (many-to-many: a connection can be served by multiple relays, and a relay can
-  serve multiple connections). The vault stores only the secret's hash; the
-  relay must present that secret together with the active agent/machine session
-  token, and the requested connection must be assigned to that relay. It has no
-  Cloudflare bindings and no decryption key.
+- **`vault`**: control plane only. Owns Postgres, the record key, approvals,
+  session state, the UI, and `/v1/*` including relay authorization. It has no
+  public Fly IP in the grant deployment; external traffic arrives through
+  Cloudflare Tunnel.
+- **`relay`**: data plane only. Holds `VAULT_URL` and `VAULT_RELAY_TOKEN`, calls
+  `POST /v1/relay/authorize`, and otherwise has no database or key access.
+- **`combined`**: both roles in one process, intended for local development and
+  testing.
 
-Cloudflare Workers cannot complete TLS to a Postgres server whose certificate
-chains to a private CA, such as Supabase's `Supabase Intermediate 2021 CA`:
-the Workers runtime always validates against public roots and ignores
-`pg`'s `rejectUnauthorized` setting. For those databases, run the standalone
-Go relay (for example on Fly.io). It supports `sslMode: "require"` with
-encryption and without certificate verification, and `verify-full` using the
-system CA roots. On the Worker relay, use only Postgres servers with a
-publicly trusted certificate.
+A relay is provisioned in the vault admin UI (`Admin → Relays`) with its public
+name and base URL, an explicit connection allowlist, and a one-time token. The
+vault stores only the token's SHA-256 hash. Agents discover each connection's
+allowed relays (name and URL) from `/v1/catalog`. The vault refuses to authorize
+a connection unless the relay presents both its own token and an active
+`vs_...` session token and the requested connection is assigned to that relay.
 
-## Why Cloudflare-native
+The relay's public roots are deliberately minimal: `GET /health` returns only
+`{ok, service, role}`, and `GET /` and `GET /llms.txt` return a short neutral
+message. The relay never publishes the vault URL or redirects unauthenticated
+visitors to another system.
 
-Everything in Claimcheck maps to a Cloudflare primitive:
-
-| Cloudflare building block | What it does here |
-|---|---|
-| **Workers** | Serves the vault UI/API and the relay from one codebase (combined by default, or split into vault and proxy Workers). |
-| **D1** | Stores the sealed connection registry, public metadata, users, ACLs, groups, audit events, agent tokens, and rate limits. |
-| **Durable Objects** | `VaultSession` owns request state: approval, item-level grants, one-time token delivery, expiry, and revocation. |
-| **Cloudflare Access** | The human identity gate for `/admin`, `/approve/*`, `/account/*`, and agent login approvals. Use Google Workspace, another IdP, or an email policy; no OAuth broker to build. |
-| **Workers secrets / Secrets Store** | Holds the single long-lived HPKE record key (`VAULT_KEY_CURRENT`, plus optional `VAULT_KEY_PREVIOUS` during rotation). No per-credential bindings. |
-| **Cloudflare DNS, TLS, and custom domains** | Terminates public traffic for the vault and relay hostnames (`grant.example.com`, `relay.example.com`). |
-| **D1-backed WebAuthn** | Optional passkeys for step-up approval; stored and verified by the Worker. |
-
-That architecture buys the properties that matter for a credential broker:
-
-- **No database server or custom login service.** The vault is serverless on
-  Cloudflare; adding or rotating a connection is a D1 write, not a relay
-  deployment. The stateless relay can run at the edge on Workers or in a
-  container when you need a different network/TLS stack.
-- **Credentials stay write-only.** The browser seals a connection body with HPKE
-  to the vault public key before upload. D1 stores ciphertext and public
-  metadata; there is no reveal endpoint.
-- **Identity is delegated to Access.** The Worker verifies Cloudflare's signed
-  JWT itself and fails closed. `/admin` has a second, narrower admin allowlist.
-- **The relay is stateless.** In split mode a proxy-only Worker has no D1,
-  Durable Object, or key binding. In combined mode the two hostnames keep the
-  data plane off the admin origin.
-- **Everything scales at the edge.** Requests, approvals, sessions, and relay
-  calls are ordinary Cloudflare requests with D1/Durable Object coordination.
+The original Cloudflare Worker implementation still supports `VAULT_ROLE=vault`,
+`proxy`, and `combined` in `src/`, with D1 and Durable Objects. It is kept for
+the legacy Worker deployment and tests; it is not the active Fly grant stack.
 
 ## CLI and API
 
-Self-description is public and needs no login:
+Self-description is public on the **vault** and needs no login:
 
 ```text
 GET  /                        plain-text guide for curl; HTML for browsers
@@ -385,7 +372,9 @@ GET  /v1/cli.mjs              hosted zero-dependency CLI
 GET  /health                  health + guide/catalog URLs
 ```
 
-Catalog responses include `authenticated`, `account`, `catalogScope`, `relays` (active relays referenced by the permitted connections, each `{id,name,url}`), `connections[].relays` (the relays allowed for that credential), `empty`,
+Catalog responses include `authenticated`, `account`, `catalogScope`, `relays`
+(active relays referenced by the permitted connections, each `{id,name,url}`),
+`connections[].relays` (the relays allowed for that credential), `empty`,
 `emptyReason`, and safe `basePath` hints, with `howTo` instructions.
 `POST /v1/requests` requires a valid `va_...` token and only permits items the
 user is permitted to approve; unauthorized and nonexistent items return the
@@ -407,7 +396,7 @@ same `400 unavailable_item` response.
 ### Hosted CLI
 
 ```sh
-curl -fsSL https://grant.example.com/v1/cli.mjs \
+curl -fsSL https://claimcheck.example.com/v1/cli.mjs \
   -o ~/.local/bin/grant && chmod +x ~/.local/bin/grant
 ```
 
@@ -446,7 +435,7 @@ tokens in `status`. Prefer environment variables over CLI flags for tokens:
 <summary>Raw HTTP examples</summary>
 
 ```http
-GET https://relay.example.com/v1/http/{connection}/{path...}
+GET https://relay.claimcheck.example.com/v1/http/{connection}/{path...}
 X-Vault-Session: vs_<sessionId>.<secret>
 ```
 
@@ -454,214 +443,111 @@ For example, with a GitHub connection whose `basePath` is `/`:
 
 ```sh
 curl -sS -H "X-Vault-Session: $TOKEN" \
-  https://relay.example.com/v1/http/github-read/user
+  https://relay.claimcheck.example.com/v1/http/github-read/user
 ```
 
-See the plain-text guide at `/` or `/llms.txt` for the full sequence, worked
-examples, WebSocket push details, and SQL examples.
+See the plain-text guide at `/` or `/llms.txt` on the vault for the full
+sequence, worked examples, WebSocket push details, and SQL examples.
 
 </details>
 
-## Deploying to Cloudflare
+## Deploying
 
-The repository does not include a real Cloudflare account, zone, D1 database,
-Access application, or key configuration. Start from the template:
+### Fly grant vault (`claimcheck-grant`)
 
-```sh
-cp wrangler.example.jsonc wrangler.jsonc    # wrangler.jsonc is gitignored
-```
+The grant vault is the Go `vault` role packaged with `cloudflared` by
+`Dockerfile.grant` and configured by `fly.grant.toml`. It has no public Fly IPs;
+Cloudflare Tunnel forwards `claimcheck.1984vc.com` to `127.0.0.1:8080`, and
+Cloudflare Access protects human routes. See [docs/FLY_GRANT.md](./docs/FLY_GRANT.md)
+for the full deployment record and Access path list.
 
-### 1. Create the Cloudflare resources
+Required Fly secrets on `claimcheck-grant`:
 
-1. Create the D1 database:
+- `DATABASE_URL` — attached from Fly Managed Postgres
+- `VAULT_KEY_CURRENT` — record key JSON (generate with
+  `go run ./cmd/claimcheck keygen --id <kid>`)
+- `CLOUDFLARE_TUNNEL_TOKEN` — token for the named Cloudflare Tunnel
 
-   ```sh
-   npx wrangler d1 create claimcheck
-   ```
+Non-secret vars live in `fly.grant.toml`:
 
-   Put the returned `database_id` into `wrangler.jsonc` under
-   `d1_databases[0].database_id`.
+- `VAULT_PUBLIC_URL`, `PROXY_PUBLIC_URL`, `VAULT_PUBLIC_HOST`, `PROXY_PUBLIC_HOST`
+- `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ADMIN_EMAILS`, `ADMIN_SUBS`
+- `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`
+- `BLOCKED_UPSTREAM_HOSTS`
+- TTLs (`PENDING_TTL_SECONDS`, `DELIVERY_TTL_SECONDS`, `DEFAULT_TTL_SECONDS`)
 
-2. Configure two custom domains in `routes`: a vault hostname
-   (e.g. `grant.example.com`) and a relay hostname (e.g. `relay.example.com`).
+The vault applies its embedded Postgres migrations on startup. `/health` should
+report `"ok":true`, `"keyLoaded":true`, `"accessConfigured":true`, and
+`"role":"vault"`. Open `https://claimcheck.1984vc.com/admin` to sign in through
+Cloudflare Access; the first matching admin is provisioned automatically.
 
-3. Update the vars in `wrangler.jsonc`:
+### Fly relay (`claimcheck-relay`)
 
-   - `VAULT_PUBLIC_URL`, `PROXY_PUBLIC_URL`, `VAULT_PUBLIC_HOST`,
-     `PROXY_PUBLIC_HOST`, `WEBAUTHN_RP_ID`, and `WEBAUTHN_ORIGIN`
-   - `BLOCKED_UPSTREAM_HOSTS` with the vault, relay, and Access hosts (the
-     Worker also derives and blocks its configured hosts and Access team domain
-     automatically)
-   - `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `ADMIN_EMAILS` / `ADMIN_SUBS`
-
-### 2. Configure Cloudflare Access
-
-Create a **self-hosted Access application** for the vault host (for example
-`grant.example.com`):
-
-- Add an allow policy for the people who should use the vault, such as a
-  Google Workspace email-domain policy (`@example.com`) or explicit emails.
-- Copy the application audience (AUD) tag to `ACCESS_AUD`.
-- Set `ACCESS_TEAM_DOMAIN` to your Zero Trust team domain, for example
-  `https://<your-team>.cloudflareaccess.com`.
-- Add public path bypasses (or additional bypass applications) for the agent
-  self-description, API, health, and static assets:
-
-  ```text
-  /, /llms.txt, /v1, /v1/*, /health, /assets/*
-  ```
-
-`/admin`, `/approve/*`, `/account/*`, and the rest of the UI stay
-Access-protected. The Worker verifies the Access JWT independently and fails
-closed; never rely on Access alone for authorization. Keep the `ADMIN_EMAILS` /
-`ADMIN_SUBS` allowlist narrower than the Access policy.
-
-Create a second Access application for the relay host (for example
-`relay.example.com`) that bypasses everyone: the data plane authenticates only
-with `X-Vault-Session` / `Authorization: Bearer vs_...`.
-
-### 3. Install the record key
-
-Generate a keypair locally:
+The relay is the Go `relay` role packaged by `Dockerfile` and configured by
+`fly.toml`. It needs only two secrets:
 
 ```sh
-npm run keygen -- kYYYYMMDD
-```
-
-Store the JSON as an encrypted Worker secret using the interactive prompt
-(omit the value so Wrangler prompts instead of leaking it to shell history):
-
-```sh
-npx wrangler secret put VAULT_KEY_CURRENT -c wrangler.jsonc
-```
-
-Keep a backup in a password manager; a Worker secret cannot be read back. To
-rotate later, bind the old key as `VAULT_KEY_PREVIOUS` and follow
-[docs/KEY_MANAGEMENT.md](./docs/KEY_MANAGEMENT.md). A Secrets Store binding is
-also supported for either key.
-
-### 4. Apply migrations and deploy
-
-```sh
-npx wrangler d1 migrations apply claimcheck --remote -c wrangler.jsonc
-npm run deploy
-curl -sS https://grant.example.com/health
-```
-
-`/health` should report `"ok":true`, `"keyLoaded":true`, and
-`"accessConfigured":true`. Then open `https://grant.example.com/admin`, sign in
-through Cloudflare Access, add your first connection, grant access in
-**People & Access**, and optionally enroll a passkey under `/account/passkeys`.
-
-<details>
-<summary>Optional split deployment</summary>
-
-For stronger isolation, deploy the same codebase twice:
-
-- Vault role: `VAULT_ROLE=vault`, with D1, Durable Objects, keys, and the
-  vault UI/API host.
-- Proxy role: `VAULT_ROLE=proxy`, with only a service binding to the vault:
-
-```jsonc
-"services": [
-  { "binding": "VAULT", "service": "<vault-worker-name>", "entrypoint": "VaultRpc" }
-]
-```
-
-The proxy deployment has no D1, Durable Object, or key binding. Its code calls
-`env.VAULT.authorize(...)`, a private `WorkerEntrypoint` RPC that is never
-mounted on the vault's public `fetch()` handler.
-
-</details>
-
-### Standalone relay on Go / Fly.io
-
-The same data plane is also packaged as a standalone Go service (single static
-binary). The vault keeps the record key, D1, Durable Objects, approvals, and
-admin UI; the relay holds only the short-lived execution-plan request path.
-
-1. In the vault admin UI, open **Admin → Relays**, create a relay with its
-   public name and base URL, select the credentials it may relay, and copy its
-   one-time token. The vault stores only the token's SHA-256 hash. You can edit
-   the name, URL, and credential allowlist, and rotate or revoke each relay
-   independently; no shared Worker secret is used for `/v1/relay/authorize`.
-   Sketch: relay secrets are global per relay; a connection can be tied to
-   multiple relays. Agents discover each connection's allowed relays (name and
-   URL) from `/v1/catalog`.
-2. Run the relay with its provisioned token:
-
-```sh
-VAULT_URL="https://grant.example.com" \
-VAULT_RELAY_TOKEN="<relay token from Admin → Relays>" \
-npm run build:relay && npm run relay:start
-```
-
-`PORT` defaults to `8080`, `HOST` to `0.0.0.0`. The relay calls
-`POST ${VAULT_URL}/v1/relay/authorize` and returns only the execution plan for
-one request; it never reads D1 or the record key. Authorization requires the
-relay's own secret, the agent/machine's active session token, and an assignment
-allowing that relay to relay the requested connection. Postgres wire tunnels are
-available at `wss://<relay-host>/v1/pg/{connection}` and can be tuned with
-`PG_TUNNEL_RECHECK_MS` (default `30000`), `PG_TUNNEL_IDLE_MS` (default
-`900000`), `PG_TUNNEL_PING_MS` (default `25000`), `PG_TUNNEL_PONG_MS`
-(default `15000`), and `PG_TUNNEL_HANDSHAKE_MS` (default `12000`).
-
-The repository includes a multi-stage `Dockerfile` (Go build with vendored
-modules into a nonroot distroless runtime) and `fly.toml`. On Fly.io:
-
-```sh
-fly secrets set -a claimcheck-relay VAULT_URL="https://grant.example.com" \
+# VAULT_URL is an internal authorize backend and is never returned in public responses.
+fly secrets set -a claimcheck-relay \
+  VAULT_URL="https://claimcheck.1984vc.com" \
   VAULT_RELAY_TOKEN="<relay token from Admin → Relays>"
-fly deploy -a claimcheck-relay
+fly deploy -c fly.toml -a claimcheck-relay
 ```
 
-Set `/health` as the health check if desired; it reports `role: "proxy"`.
-Point the relay hostname at the Fly app, or keep Cloudflare's relay Worker for
-HTTP-only deployments and use Fly for Postgres workloads that need the Go
-relay's TLS stack or wire tunnel.
+The relay's `/health` reports `{"ok":true,"service":"claimcheck","role":"proxy"}`.
+Its `/` and `/llms.txt` return a minimal neutral message; never expose the vault
+URL or add a guide link to the relay's unauthenticated responses.
 
-<details>
-<summary>Deploying through the relay</summary>
+### Legacy Cloudflare Worker deployment
+
+The original Worker code in `src/` can still be deployed with D1, Durable
+Objects, and Cloudflare Access. Use `wrangler.example.jsonc` as a starting
+template (copy to gitignored `wrangler.jsonc`) and apply the migrations in
+`migrations/`. This legacy path is separate from the active Fly grant stack and
+uses `VAULT_ROLE` (`combined`, `vault`, or `proxy`) instead of
+`CLAIMCHECK_ROLE`.
+
+### Deploying through the relay
 
 `scripts/wrangler-relay.mjs` runs Wrangler through the relay using a vault
 session that grants Cloudflare API access (including static asset uploads):
 
 ```sh
 VAULT_SESSION="vs_..." \
-VAULT_RELAY_URL="https://relay.example.com" \
+VAULT_RELAY_URL="https://relay.claimcheck.example.com" \
 VAULT_CONNECTION="<cloudflare-connection-id>" \
 CLOUDFLARE_ACCOUNT_ID="<account-id>" \
 node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
   --upload-source-maps=false --minify
 ```
 
-</details>
-
 ## Configuration reference
 
 | Variable / binding | Purpose |
 |---|---|
-| `VAULT_ROLE` | `combined` (default), `vault`, or `proxy`. |
-| `DB` | D1 binding; required for `vault` and `combined`. |
-| `SESSIONS` | Durable Object binding (`VaultSession`); required for `vault` and `combined`. |
-| `VAULT_KEY_CURRENT` | Required record key JSON for `vault` and `combined`; a Worker secret or Secrets Store binding. |
+| `CLAIMCHECK_ROLE` | Go runtime role: `vault`, `relay`, or `combined`. Defaults to `vault` unless relay credentials are present. |
+| `DATABASE_URL` | Postgres URL required by the `vault` role. |
+| `VAULT_KEY_CURRENT` | Required record key JSON: `{"id":"...","publicKey":"...","privateKey":"..."}`. |
 | `VAULT_KEY_PREVIOUS` | Optional old record key during rotation. |
 | `VAULT_PUBLIC_URL` / `VAULT_PUBLIC_HOST` | Public vault origin and host. |
-| `PROXY_PUBLIC_URL` / `PROXY_PUBLIC_HOST` | Default/fallback public relay origin and host. Per-relay URLs are stored in `Admin → Relays` and published in `/v1/catalog`. |
+| `PROXY_PUBLIC_URL` / `PROXY_PUBLIC_HOST` | Default public relay origin and host; published in catalog metadata. |
 | `BLOCKED_UPSTREAM_HOSTS` | Additional upstream hosts refused by SSRF checks. |
-| `VAULT_RELAY_TOKEN` (relay process only) | Per-relay secret provisioned in `Admin → Relays`; sent as `X-Vault-Relay-Token` to `/v1/relay/authorize` together with the agent/machine session token. |
-| `VAULT_URL` / `PORT` / `HOST` | Standalone relay settings for the vault origin and listen address. |
-| `PG_TUNNEL_*` | Standalone Go relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`, `AUTH_MS`). |
-| `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | Cloudflare Access team domain and application audience tag. Required in production. |
+| `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | Cloudflare Access team domain and application AUD tag. Required in production. |
 | `ADMIN_EMAILS` / `ADMIN_SUBS` | Admin allowlist for `/admin`; separate from ACLs. |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` | WebAuthn relying party; derived from `VAULT_PUBLIC_URL` when omitted. |
-| `PENDING_TTL_SECONDS` / `DELIVERY_TTL_SECONDS` | Request-approval and one-time-delivery TTLs. |
-| `DEV_AUTH_EMAIL` | Local development only; ignored in production. |
+| `CLOUDFLARE_TUNNEL_TOKEN` | When set on the `vault` role, starts and supervises `cloudflared` in the container. |
+| `CLOUDFLARED_PATH` / `DISABLE_TUNNEL` | Optional tunnel binary override / local disable flag. |
+| `PENDING_TTL_SECONDS` / `DELIVERY_TTL_SECONDS` / `DEFAULT_TTL_SECONDS` | Approval, one-time delivery, and default grant TTLs. |
+| `DEV_AUTH_EMAIL` | Local development/test only; ignored in production. |
+| `VAULT_URL` / `VAULT_RELAY_TOKEN` | Relay-only settings for the vault authorize backend and per-relay secret. |
+| `PORT` / `HOST` | Listen address; defaults to `8080` / `0.0.0.0`. |
+| `PG_TUNNEL_*` | Relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`, `AUTH_MS`). |
+| `VAULT_ROLE` | Legacy Cloudflare Worker role: `combined` (default), `vault`, or `proxy`. |
 
-## Security notes and design deviations
+## Security notes and design decisions
 
 - **Cloudflare Access replaces bespoke OAuth sign-in.** No browser OAuth code
-  lives in this repo; Access provides the human identity gate and the Worker
+  lives in the Go vault; Access provides the human identity gate and the vault
   verifies its JWT independently.
 - **Referrer-Policy on HTML is `same-origin`** instead of `no-referrer`:
   Chromium turns form POST `Origin` into `null` under `no-referrer`, which
@@ -669,6 +555,9 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
   no referrer. JSON/API responses remain `no-referrer`. CSRF requires both the
   double-submit token and exact `Origin`; `Sec-Fetch-Site`, when present, must
   be `same-origin`.
+- **Relay public surface is minimal.** The relay never advertises the vault URL,
+  serves no agent guide, and never redirects unauthenticated visitors to another
+  system. Only `/health` and a short neutral root/`llms.txt` message are public.
 - **Upstream echo risk:** a connection bound to an upstream that echoes request
   headers can return its own injected credential to the caller. Only bind
   credentials to trusted origins; response-body redaction is not possible
@@ -686,77 +575,85 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 > An upstream that echoes request headers can reflect its own injected
 > credential to the caller. Only bind credentials to trusted origins.
 
-Not yet built: Cloudflare Queues-based audit shipping and proof-of-possession
-tokens.
+Not yet built: queues-based audit shipping and proof-of-possession tokens.
 
 See [SECURITY.md](./SECURITY.md) for reporting and security scope.
 
 ## Project layout
 
 ```text
-src/
-  index.ts             Worker entrypoint, role/hostname dispatch, VaultRpc, VaultSession
-  env.ts               Worker bindings and environment variables
-  auth.ts              Cloudflare Access JWT verification + admin allowlist
-  db.ts                D1 queries, ACL resolution, audit, rate limits
-  http.ts              response helpers, CSRF, client IP
-  session.ts           Durable Object: approval, one-time delivery, token check, revoke
-  passkeys.ts          passkey storage/challenges + WebAuthn ceremonies
-  proxy.ts             data-plane HTTP gateway + SQL auth/target handling
-  sql.ts               Postgres query execution for the /v1/sql endpoint
-  relay/               standalone Go relay, HTTP vault client, Postgres wire tunnel
-  guide.ts             public agent guide (text, HTML, JSON)
-  cli.ts               hosted agent CLI
-  vault/
-    app.ts             Hono control plane: agent API, approvals, admin UI/API
-    service.ts         catalog, token parsing, authorization, SSRF hosts
-    registry.ts        sealed connection add/rotate/revoke
-    requests.ts        request creation, polling, revocation, rate limits
-    agent-tokens.ts    30-day agent login/catalog token issuance
-    helpers.ts         JSON request body parsing helper
-  webauthn/            CBOR/COSE/ES256 verification and WebAuthn config
-  crypto/              HPKE seal/open, keyring, previous-key rotation
-  shared/              types, validation, SSRF/path/header policy, encoding
-  ui/                  server-rendered pages + browser sealing/WebAuthn client
-migrations/            D1 schema migrations
-docs/KEY_MANAGEMENT.md record-key storage, rotation, rollback, and recovery runbook
-scripts/               client/relay bundles, key generation, Wrangler-through-relay helper
-test/                  unit, Access JWT, WebAuthn, Worker/D1/DO, and Go relay integration tests
-Dockerfile / fly.toml  standalone Go relay image and Fly.io config
-go.mod / go.sum / vendor/  Go relay dependencies (vendored for reproducible builds)
-wrangler.example.jsonc deployment template (copy to wrangler.jsonc)
-wrangler.local.jsonc   local dev and tests
-assets/                Claimcheck icon
+cmd/claimcheck/             Go entrypoint: keygen, roles, cloudflared supervisor
+internal/
+  auth/                     Cloudflare Access JWT verification, admin checks, CSRF
+  crypto/                   HPKE open/seal, keyring, previous-key rotation
+  relay/                    HTTP/SQL relay, Postgres wire tunnel, vault authorize client
+  session/                  Postgres session manager with LISTEN/NOTIFY wakeups
+  shared/                   types, validation, SSRF/path/header policy, encoding
+  store/                    Postgres store and embedded migrations
+  vault/                    HTTP API, admin/account/approve routes, UI assets, WebAuthn
+  webauthn/                 CBOR/COSE/ES256 verification and WebAuthn config
+internal/store/migrations/  Postgres schema (embedded and auto-applied)
+web/
+  src/main.ts               TypeScript SPA for admin, account, approval, and agent guide
+  index.html, embed.go      shell and Go embed wrapper
+  dist/                     generated embedded assets (app.js/css, guide.*, cli.mjs)
+scripts/build-web.mjs       build SPA and export guide/CLI placeholder assets
+scripts/build-relay.mjs     build the Go relay binary for local tests
+scripts/keygen.mjs          legacy Node key generator wrapper
+src/                        legacy Cloudflare Worker implementation, TS UI source,
+                            shared guide/CLI source, D1 schema helpers
+migrations/                 legacy D1 migrations
+test/                       Go relay, legacy Worker, unit, Access, and WebAuthn tests
+docs/FLY_GRANT.md           Fly grant vault + Tunnel + Access deployment notes
+docs/KEY_MANAGEMENT.md      record-key storage, rotation, rollback, recovery runbook
+Dockerfile / fly.toml        relay image and Fly config
+Dockerfile.grant / fly.grant.toml  grant vault image (with cloudflared) and Fly config
+assets/                     Claimcheck icon
 ```
 
 This tree leaves out generated `public/assets`, dependencies, and deployment
 configs (`wrangler.jsonc`, `wrangler.falkens.jsonc`) that are gitignored.
 
-To read the code, start with these files in order:
+`web/dist` is embedded in the Go binary. After editing `src/guide.ts`,
+`src/cli.ts`, `web/src/main.ts`, or CSS/assets, run `npm run build:web` so the Go
+vault serves the updated files.
 
-1. `src/index.ts` — how requests are routed by role and hostname.
-2. `src/vault/app.ts` — the vault routes, approvals, and admin API.
-3. `src/session.ts` — the request/session state machine and one-time delivery.
-4. `src/proxy.ts` and `src/vault/service.ts` — how a relay request is
-   authorized and forwarded.
+To read the current Go code, start with these files in order:
+
+1. `cmd/claimcheck/main.go` — role dispatch, listener, and tunnel supervisor.
+2. `internal/vault/app.go` — vault routes, guide/CLI serving, and access checks.
+3. `internal/session/session.go` — Postgres session lifecycle, one-time delivery,
+   long-poll/WebSocket wakeups, and revocation.
+4. `internal/relay/proxy.go` — public relay surface, HTTP execution, and SQL
+   endpoint.
+5. `internal/vault/service.go` — catalog, token parsing, authorization, and SSRF
+   policy.
 
 ## Development
 
 ```sh
-npm test                  # unit, WebAuthn, Access JWT, and end-to-end tests
-npm run test:relay        # Go relay + HTTP proxy + SQL + Postgres wire tunnel tests
+npm run build:web         # bundle the SPA and regenerate embedded guide/CLI assets
+go test ./...             # Go unit and vault tests
+npm run test:relay        # Go relay + HTTP + SQL + Postgres wire tunnel tests
+npm test                  # legacy Worker unit/WebAuthn/Access/e2e tests
 npm run typecheck         # TypeScript checks
-npm run build:client      # bundle the browser UI into public/assets/app.js
-npm run dev               # local Wrangler dev on http://localhost:8787
+npm run build:relay       # build the Go binary at dist/relay
+```
+
+For the Postgres end-to-end vault test:
+
+```sh
+TEST_DATABASE_URL='postgres://...' go test ./internal/vault -run TestEndToEnd -v
 ```
 
 > [!TIP]
-> Local development uses `wrangler.local.jsonc` and a local D1 database. No
-> production bindings or real credentials are needed.
+> Local development uses a local Postgres database and the Go vault's development
+> auth mode; no production bindings or real credentials are needed. The legacy
+> Worker tests use `wrangler.local.jsonc` and a local D1 database.
 
 To add a new connection kind or capability rule, start in
-`src/shared/validation.ts` and `src/vault/registry.ts`; the browser form
-presets live in `src/ui/client.ts`.
+`internal/shared/validation.go` (and the legacy TypeScript counterpart in
+`src/shared/validation.ts`); the browser form presets live in `web/src/main.ts`.
 
 ## License
 

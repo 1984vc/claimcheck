@@ -3,25 +3,25 @@
 The Go binary in `cmd/claimcheck` is one codebase with separate runtime roles:
 
 - `CLAIMCHECK_ROLE=vault` — the grant vault: holds `VAULT_KEY_CURRENT` / `VAULT_KEY_PREVIOUS`, reads/writes Fly Managed Postgres, serves the `/v1/*` agent API and the embedded TypeScript UI, and serves `/v1/relay/authorize` to relays. It has **no public Fly IP**.
-- `CLAIMCHECK_ROLE=relay` — the public data-plane relay: holds only its `VAULT_RELAY_TOKEN`, no vault keys and no database access.
+- `CLAIMCHECK_ROLE=relay` — the public data-plane relay: holds only its `VAULT_URL` and `VAULT_RELAY_TOKEN`, no vault keys and no database access.
 - `CLAIMCHECK_ROLE=combined` — both roles in one process (local development/testing).
 
 ## Fly deployment (`claimcheck-grant`)
 
-`fly.grant.toml` and `Dockerfile.grant` build the vault role together with `cloudflared`.
-The app is created in the `1984` Fly organization, region `sjc`, with no `[http_service]` and no Fly public IPs. `cloudflared` makes an outbound-only tunnel to Cloudflare for `claimcheck.1984vc.com` and forwards to `127.0.0.1:8080`.
+`fly.grant.toml` and `Dockerfile.grant` build the vault role together with `cloudflared`. The app is created in the `1984` Fly organization, region `sjc`, with no `[http_service]` and no Fly public IPs. `cloudflared` makes an outbound-only tunnel to Cloudflare for `claimcheck.1984vc.com` and forwards to `127.0.0.1:8080`.
 
 Required Fly secrets on `claimcheck-grant`:
 
 - `DATABASE_URL` — attached from Fly Managed Postgres (`fly mpg attach`)
-- `VAULT_KEY_CURRENT` — JSON `{"id":"...","publicKey":"...","privateKey":"..."}` (generate with `claimcheck keygen --id <kid>`)
+- `VAULT_KEY_CURRENT` — JSON `{"id":"...","publicKey":"...","privateKey":"..."}` (generate with `go run ./cmd/claimcheck keygen --id <kid>`)
 - `VAULT_KEY_PREVIOUS` — optional previous key during rotation
 - `CLOUDFLARE_TUNNEL_TOKEN` — token for the named Cloudflare Tunnel
-- `ACCESS_TEAM_DOMAIN` — e.g. `https://<team>.cloudflareaccess.com`
-- `ACCESS_AUD` — Access application AUD for `claimcheck.1984vc.com`
-- `ADMIN_EMAILS` — comma-separated admin emails (`mdp@1984.vc`)
 
-Non-secret vars live in `fly.grant.toml` (`VAULT_PUBLIC_URL`, `PROXY_PUBLIC_URL`, WebAuthn RP ID/origin, TTLs, blocked hosts).
+Do not put `VAULT_KEY_*` or `DATABASE_URL` on the relay app.
+
+Non-secret vars live in `fly.grant.toml`: `VAULT_PUBLIC_URL`, `PROXY_PUBLIC_URL`, `VAULT_PUBLIC_HOST`, `PROXY_PUBLIC_HOST`, `BLOCKED_UPSTREAM_HOSTS`, WebAuthn RP ID/origin, Access team domain/AUD, admin allowlist, TTLs, and `ENVIRONMENT=production`.
+
+The vault applies Postgres migrations embedded in `internal/store/migrations/` on startup.
 
 ## Cloudflare Tunnel + Access
 
@@ -30,9 +30,25 @@ Non-secret vars live in `fly.grant.toml` (`VAULT_PUBLIC_URL`, `PROXY_PUBLIC_URL`
 - Access applications protect human routes and their API calls:
   - `/admin*`, `/account*`, `/approve*`
   - `/api/admin*`, `/api/account*`, `/api/approve*`
-- Public agent routes stay reachable for agents (still authenticated by `va_...`, `vs_...`, `vr_...`):
-  - `/`, `/health`, `/llms.txt`, `/cli.mjs`, `/v1/*`, `/assets/*`
-- Go verifies `Cf-Access-Jwt-Assertion` (RS256, issuer/audience/expiry) on every human route as defense-in-depth. `mdp@1984.vc` is the first admin user and is auto-provisioned on first login.
+  - `/v1/catalog` and the rest of `/v1/*` remain public at the edge so agents can authenticate with `va_...` / `vs_...` / `vr_...`; the Go vault enforces its own auth/CSRF on protected routes.
+- Public agent routes stay reachable for agents:
+  - `/`, `/health`, `/llms.txt`, `/cli.mjs`, `/v1`, `/v1/*`, `/assets/*`
+- The Go vault verifies `Cf-Access-Jwt-Assertion` (RS256, issuer, audience, expiry, and `iat`) on every human route as defense-in-depth. `mdp@1984.vc` is the first admin user and is auto-provisioned on first login.
+
+## Relay deployment (`claimcheck-relay`)
+
+`fly.toml` and `Dockerfile` package the `relay` role. Required Fly secrets:
+
+- `VAULT_URL` — the internal vault base URL used for `POST /v1/relay/authorize`; it is never exposed by the relay's public responses
+- `VAULT_RELAY_TOKEN` — per-relay token provisioned under `Admin → Relays`
+
+The relay's public surface is intentionally minimal:
+
+- `GET /health` returns `{"ok":true,"service":"claimcheck","role":"proxy"}` only.
+- `GET /` and `GET /llms.txt` return a short neutral plain-text message, with no vault URL, no agent guide, and no redirect.
+- Authenticated data-plane routes are `/v1/http/*`, `/v1/sql/*`, and `/v1/pg/*` (WebSocket); they require a valid `vs_...` session token and call the vault for authorization on each request.
+
+The relay app is public on its own hostname and has no vault keys or Postgres credentials.
 
 ## Local test
 

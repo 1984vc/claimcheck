@@ -57,7 +57,7 @@ export interface SealedEnvelope {
 export interface RelayInfo {
   id: string;
   name: string;
-  /** Public base URL agents use to reach this relay (for example https://relay.example.com). */
+  /** Public base URL agents use to reach this relay (for example https://relay.claimcheck.example.com). */
   url: string;
 }
 

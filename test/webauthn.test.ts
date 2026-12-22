@@ -3,13 +3,13 @@ import { SoftAuthenticator } from "./webauthn-authenticator";
 import { verifyAssertion, verifyRegistration, WebAuthnError } from "../src/webauthn/verify";
 import { legacyWebauthnUserId, webauthnConfig, webauthnUserId } from "../src/webauthn/config";
 
-const rpId = "grant.example.com";
-const origin = "https://grant.example.com";
+const rpId = "claimcheck.example.com";
+const origin = "https://claimcheck.example.com";
 
 describe("WebAuthn verification", () => {
   it("derives origin and relying party from VAULT_PUBLIC_URL", () => {
-    const config = webauthnConfig({ VAULT_PUBLIC_URL: "https://grant.example.com" });
-    expect(config).toMatchObject({ rpId: "grant.example.com", origin: "https://grant.example.com" });
+    const config = webauthnConfig({ VAULT_PUBLIC_URL: "https://claimcheck.example.com" });
+    expect(config).toMatchObject({ rpId: "claimcheck.example.com", origin: "https://claimcheck.example.com" });
     expect(webauthnConfig({ VAULT_PUBLIC_URL: "http://localhost:8787" })).toMatchObject({
       rpId: "localhost",
       origin: "http://localhost:8787",

@@ -314,45 +314,32 @@ async function handleSqlRequest(request: Request, env: Env): Promise<Response> {
 export async function handleProxyRequest(request: Request, env: Env): Promise<Response> {
   try {
     const url = new URL(request.url);
-    const guideUrl = (env.VAULT_PUBLIC_URL?.trim() || url.origin).replace(/\/+$/, "");
     if (url.pathname === "/health" && request.method === "GET") {
       return jsonResponse(
         {
           ok: true,
           service: "claimcheck",
           role: env.VAULT_ROLE ?? "combined",
-          agentGuide: `${guideUrl}/`,
-          llmsTxt: `${guideUrl}/llms.txt`,
         },
         200,
         SECURITY_RESPONSE_HEADERS,
       );
     }
     if ((url.pathname === "/" || url.pathname === "/llms.txt") && request.method === "GET") {
-      return new Response(
-        `CLAIMCHECK RELAY — DATA PLANE FOR CLAIMCHECK
+      return new Response(`CLAIMCHECK RELAY
 
-This relay injects a credential into upstream requests. It does NOT issue credentials.
-First read the full agent guide at:
-  ${guideUrl}/
-  ${guideUrl}/llms.txt
-
-Then get a short-lived session token from the approval flow and call:
-  curl -sS -H "X-Vault-Session: <SESSION_TOKEN>" ${url.origin}/v1/http/<CONNECTION_ID>/<path>
-
-Never print or log the session token.
-`,
-        {
-          status: 200,
-          headers: {
-            "Content-Type": "text/plain; charset=utf-8",
-            "Cache-Control": "public, max-age=300",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'",
-            "Referrer-Policy": "no-referrer",
-          },
+Data-plane relay for short-lived Claimcheck sessions.
+No credentials are issued or described on this endpoint.
+`, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'",
+          "Referrer-Policy": "no-referrer",
         },
-      );
+      });
     }
 
     if (url.pathname.startsWith("/v1/sql/")) {

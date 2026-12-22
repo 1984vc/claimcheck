@@ -101,7 +101,7 @@ describe("HPKE sealing", () => {
 });
 
 describe("connection validation", () => {
-  const blocked = new Set(["grant.example.com", "auth.example.com", "blocked.example"]);
+  const blocked = new Set(["claimcheck.example.com", "auth.example.com", "blocked.example"]);
 
   it("accepts a well-formed HTTP connection", () => {
     const body = normalizeHttpBody(
@@ -163,10 +163,10 @@ describe("connection validation", () => {
       "https://127.0.0.1",
       "https://[::1]",
       "https://service.internal",
-      "https://grant.example.com",
+      "https://claimcheck.example.com",
       "https://user:pass@api.github.com",
       "https://api.github.com/some/path",
-      "https://grant.example.com.",
+      "https://claimcheck.example.com.",
       "https://api.github.com:8443",
     ]) {
       expect(() => validateOrigin(origin, blocked)).toThrow();
@@ -234,11 +234,11 @@ describe("path, query, and target validation", () => {
   });
 
   it("splits raw request URLs without hiding encoded traversal", () => {
-    expect(splitRawRequestUrl("https://relay.example.com/v1/http/github/a?x=1")).toEqual({
+    expect(splitRawRequestUrl("https://relay.claimcheck.example.com/v1/http/github/a?x=1")).toEqual({
       rawPath: "/v1/http/github/a",
       rawQuery: "?x=1",
     });
-    expect(() => splitRawRequestUrl("https://relay.example.com/a#frag")).toThrow();
+    expect(() => splitRawRequestUrl("https://relay.claimcheck.example.com/a#frag")).toThrow();
   });
 });
 

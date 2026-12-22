@@ -147,7 +147,7 @@ STEP 4 — Wait or poll for the one-time session token
     curl -sS "${u}/v1/requests/<REQUEST_ID>?wait=55" \\
       -H "Authorization: Bearer <POLL_TOKEN>"
 
-  Or connect via WebSocket (Durable Object Hibernation; zero-polling push):
+  Or connect via WebSocket (Postgres LISTEN/NOTIFY-backed push; zero-polling):
     wss://.../v1/requests/<REQUEST_ID>/ws with header "Authorization: Bearer <POLL_TOKEN>"
     Receives {"status":"pending",...}, then immediately {"status":"approved","token":"vs_...",...} on approval.
 
@@ -175,10 +175,9 @@ STEP 4 — Wait or poll for the one-time session token
     the most curl-friendly option.
 
 STEP 5 — Use the token through an allowed relay
-  Pick a relay URL from connections[].relays[] (for example
-  "https://claimcheck-relay.example.com"; the example below uses ${r} as a
-  placeholder). Requests to a relay that is not assigned to the connection are
-  denied with reason "relay_not_allowed".
+  Pick a relay URL from connections[].relays[] (the example below uses ${r} as
+  that placeholder). Requests to a relay that is not assigned to the connection
+  are denied with reason "relay_not_allowed".
   curl -sS -H "X-Vault-Session: <SESSION_TOKEN>" \\
     "<relay.url>/v1/http/<CONNECTION_ID>/<upstream-path-and-query>"
 
@@ -201,7 +200,7 @@ STEP 5 — Use the token through an allowed relay
   A 403 JSON body has {"error":"denied","reason":"..."} such as not_granted,
   method_not_allowed, session_expired, session_revoked, not_permitted, kill_switch.
   If a non-browser HTTP client gets an HTML 403 with Cloudflare "error code: 1010"
-  before reaching this Worker, the edge WAF/bot rule rejected its signature; send
+  before reaching Claimcheck, the edge WAF/bot rule rejected its signature; send
   an explicit User-Agent header (e.g. curl/8.x) or use curl. This is an edge rule,
   not a vault token rejection.
 
@@ -308,8 +307,8 @@ IMPORTANT RULES
 - An agent cannot approve its own request. A human must open approveUrl.
 - One session token is scoped to the selected connection(s), capabilities, and TTL.
 - Do not reveal pollToken or session token in output; pass the token via env/header.
-- The vault holds only the record key; connection credentials are sealed in D1
-  and injected by the relay at request time.
+- The vault holds only the record key; connection credentials are sealed in
+  Postgres and injected by the relay at request time.
 `;
 }
 
@@ -351,7 +350,7 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
         `GET ${u}/v1/requests/<requestId>?wait=55 (or connect to wsUrl) with Authorization: Bearer <pollToken> until HTTP 200 returns the one-time vs_... session token. Use ${u}/v1/requests/<requestId> without wait for an immediate status check.`,
         `curl -H 'X-Vault-Session: <token>' <relay.url>/v1/http/<connection>/<path> to call the upstream through a relay listed in that connection's relays[] (the relay must be assigned to the connection; e.g. ${r} is the configured default placeholder). Paths are relative to the connection's basePath from the catalog: Cloudflare often uses /client/v4/, so use /v1/http/<id>/zones, not /v1/http/<id>/client/v4/zones.`,
         `POST ${u}/v1/revoke {"token":"<token>"} when finished.`,
-        "If a non-browser client receives a 403 HTML page with Cloudflare error code 1010, set an explicit User-Agent (or use curl); that is an edge WAF/bot rule before the Worker.",
+        "If a non-browser client receives a 403 HTML page with Cloudflare error code 1010, set an explicit User-Agent (or use curl); that is an edge WAF/bot rule before Claimcheck.",
       ],
     },
     workedExample: {

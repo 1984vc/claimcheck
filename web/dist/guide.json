@@ -38,7 +38,7 @@
       "GET https://vault.claimcheck.invalid/v1/requests/<requestId>?wait=55 (or connect to wsUrl) with Authorization: Bearer <pollToken> until HTTP 200 returns the one-time vs_... session token. Use https://vault.claimcheck.invalid/v1/requests/<requestId> without wait for an immediate status check.",
       "curl -H 'X-Vault-Session: <token>' <relay.url>/v1/http/<connection>/<path> to call the upstream through a relay listed in that connection's relays[] (the relay must be assigned to the connection; e.g. https://relay.claimcheck.invalid is the configured default placeholder). Paths are relative to the connection's basePath from the catalog: Cloudflare often uses /client/v4/, so use /v1/http/<id>/zones, not /v1/http/<id>/client/v4/zones.",
       "POST https://vault.claimcheck.invalid/v1/revoke {\"token\":\"<token>\"} when finished.",
-      "If a non-browser client receives a 403 HTML page with Cloudflare error code 1010, set an explicit User-Agent (or use curl); that is an edge WAF/bot rule before the Worker."
+      "If a non-browser client receives a 403 HTML page with Cloudflare error code 1010, set an explicit User-Agent (or use curl); that is an edge WAF/bot rule before Claimcheck."
     ]
   },
   "workedExample": {

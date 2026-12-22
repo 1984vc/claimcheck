@@ -21,8 +21,8 @@ const ctx = {
   passThroughOnException() {},
 } as unknown as ExecutionContext;
 
-const VAULT = "https://grant.example.com";
-const PROXY = "https://relay.example.com";
+const VAULT = "https://claimcheck.example.com";
+const PROXY = "https://relay.claimcheck.example.com";
 const ADMIN = "admin@example.com";
 const ADMIN_SUB = `dev:${ADMIN}`;
 
@@ -453,9 +453,14 @@ describe("claimcheck end-to-end", () => {
     expect(catalogJson.howTo?.["2_request"]).toContain("Send a request for the credential(s)");
     expect(catalogJson.howTo?.["5_use"]).toContain("X-Vault-Session");
 
-    const relayGuide = await appFetch(`${PROXY}/`);
-    expect(relayGuide.status).toBe(200);
-    expect(await relayGuide.text()).toContain("CLAIMCHECK RELAY");
+    for (const path of ["/", "/llms.txt"]) {
+      const relayGuide = await appFetch(`${PROXY}${path}`, { redirect: "manual" });
+      expect(relayGuide.status).toBe(200);
+      expect(relayGuide.headers.get("location")).toBeNull();
+      const relayText = await relayGuide.text();
+      expect(relayText).toContain("CLAIMCHECK RELAY");
+      expect(relayText).not.toContain(VAULT);
+    }
   });
 
   it("offers Fly Machines and Fly Registry presets on the new connection form", async () => {

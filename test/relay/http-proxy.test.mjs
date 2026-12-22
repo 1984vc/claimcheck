@@ -67,13 +67,18 @@ test("Go relay serves health, HTTP proxy filtering, body limits, and redirect re
     ok: true,
     service: "claimcheck",
     role: "proxy",
-    agentGuide: `${vault.url}/`,
-    llmsTxt: `${vault.url}/llms.txt`,
   });
 
-  const root = await fetch(`${relay.httpUrl}/`);
-  assert.equal(root.status, 200);
-  assert.match(await root.text(), /CLAIMCHECK RELAY/);
+  for (const path of ["/", "/llms.txt"]) {
+    const root = await fetch(`${relay.httpUrl}${path}`, { redirect: "manual" });
+    assert.equal(root.status, 200);
+    assert.equal(root.headers.get("location"), null);
+    const text = await root.text();
+    assert.match(text, /CLAIMCHECK RELAY/);
+    assert.doesNotMatch(text, new RegExp(vault.url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.doesNotMatch(text, /grant\.1984vc\.com/i);
+  }
+  assert.doesNotMatch(await (await fetch(`${relay.httpUrl}/health`)).text(), /grant\.1984vc\.com/i);
 
   const probe = await fetch(`${relay.httpUrl}/v1/pg/probe`);
   assert.equal(probe.status, 501);

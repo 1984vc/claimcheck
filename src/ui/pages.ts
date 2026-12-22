@@ -567,7 +567,7 @@ export function relaysPage(
             <span class="field-hint">Published in the agent catalog with the relay URL. The generated token is displayed once.</span>
           </label>
           <label class="field">Relay URL
-            <input name="url" type="url" required maxlength="500" placeholder="https://relay.example.com">
+            <input name="url" type="url" required maxlength="500" placeholder="https://relay.claimcheck.example.com">
             <span class="field-hint">Public base URL agents use to reach this relay (no path needed).</span>
           </label>
         </div>
@@ -665,7 +665,7 @@ export function relayDetailPage(
                   <input name="name" required maxlength="120" value="${escapeHtml(data.relay.name)}">
                 </label>
                 <label class="field">Relay URL
-                  <input name="url" type="url" required maxlength="500" value="${escapeHtml(data.relay.url)}" placeholder="https://relay.example.com">
+                  <input name="url" type="url" required maxlength="500" value="${escapeHtml(data.relay.url)}" placeholder="https://relay.claimcheck.example.com">
                 </label>
               </div>
               <div class="field">
@@ -714,7 +714,7 @@ export function connectionFormPage(
       <div class="page-header-text">
         <div class="breadcrumb"><a href="/admin">Connections</a><span>/</span><span>${rotate ? escapeHtml(options.connection!.id) : "New"}</span></div>
         <h1>${escapeHtml(title)}</h1>
-        <p class="page-subtitle">Sealed in your browser with HPKE before upload — plaintext never reaches the server or D1. ${
+        <p class="page-subtitle">Sealed in your browser with HPKE before upload — plaintext never reaches the server or database. ${
           rotate
             ? `Creates version ${options.connection!.version} (current is v${options.connection!.version - 1}); existing sessions stay pinned to their approved version.`
             : "Pick a preset or enter your API URL and key below."

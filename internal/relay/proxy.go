@@ -214,29 +214,21 @@ func (s *RelayServer) CloseAll() {
 func (s *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawPath, rawQuery := requestRawPath(r)
 	method := strings.ToUpper(r.Method)
-	urlOrigin := requestURLOrigin(r)
 
 	if rawPath == "/health" && method == http.MethodGet {
-		guideURL := strings.TrimRight(s.cfg.VaultURL, "/")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"service":    "claimcheck",
-			"role":       "proxy",
-			"agentGuide": guideURL + "/",
-			"llmsTxt":    guideURL + "/llms.txt",
+			"ok":      true,
+			"service": "claimcheck",
+			"role":    "proxy",
 		})
 		return
 	}
 	if (rawPath == "/" || rawPath == "/llms.txt") && method == http.MethodGet {
-		guideURL := strings.TrimRight(s.cfg.VaultURL, "/")
-		body := "CLAIMCHECK RELAY — DATA PLANE FOR CLAIMCHECK\n\n" +
-			"This relay injects a credential into upstream requests. It does NOT issue credentials.\n" +
-			"First read the full agent guide at:\n  " + guideURL + "/\n  " + guideURL + "/llms.txt\n\n" +
-			"Then get a short-lived session token from the approval flow and call:\n" +
-			"  curl -sS -H \"X-Vault-Session: <SESSION_TOKEN>\" " + urlOrigin + "/v1/http/<CONNECTION_ID>/<path>\n\n" +
-			"Never print or log the session token.\n"
+		body := "CLAIMCHECK RELAY\n\n" +
+			"Data-plane relay for short-lived Claimcheck sessions.\n" +
+			"No credentials are issued or described on this endpoint.\n"
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -253,18 +245,6 @@ func (s *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.handleProxy(w, r, rawPath, rawQuery, method)
-}
-
-func requestURLOrigin(r *http.Request) string {
-	proto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]))
-	if proto != "https" {
-		proto = "http"
-	}
-	host := strings.TrimSpace(r.Host)
-	if host == "" {
-		host = "127.0.0.1"
-	}
-	return proto + "://" + host
 }
 
 func (s *RelayServer) handleProxy(w http.ResponseWriter, r *http.Request, rawPath, rawQuery, method string) {
