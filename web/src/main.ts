@@ -340,7 +340,7 @@ async function viewConnectionForm(mode: "create" | "rotate", id?: string): Promi
             <label class="field">Base path <input name="basePath" value="/" placeholder="/"><span class="field-hint">Path prefix prepended to relayed paths.</span></label>
             <label class="field">Credential header <input name="credentialHeader" value="Authorization" placeholder="Authorization"></label>
             <label class="field">Scheme <input name="credentialScheme" value="Bearer" placeholder="Bearer"></label>
-            <label class="field">Credential secret <input name="credentialSecret" type="password" autocomplete="off" placeholder="Paste secret — sealed in this browser"></label>
+            <label class="field">Credential secret <input name="credentialSecret" type="password" autocomplete="off" placeholder="Paste secret — sealed in this browser"><span class="field-hint">For HTTP Basic (Fly Registry), use scheme <span class="mono">Basic</span> and paste <span class="mono">base64("x:&lt;fly-token&gt;")</span>, not the raw token.</span></label>
           </div>
           <label class="field">Capabilities <textarea id="connection-capabilities" name="capabilities" rows="3" placeholder="read: GET, HEAD, OPTIONS&#10;write: POST, PUT, PATCH, DELETE">read: GET, HEAD, OPTIONS&#10;write: POST, PUT, PATCH, DELETE</textarea><span class="field-hint">One per line: <span class="mono">name: METHOD, METHOD</span>.</span></label>
           <label class="field">Allowed request headers <input name="allowedRequestHeaders" value="Accept, Content-Type, User-Agent"></label>
@@ -510,6 +510,18 @@ async function submitConnectionForm(form: HTMLFormElement): Promise<void> {
     } else {
       const secret = value("credentialSecret");
       if (!secret) throw new Error("Credential secret is required");
+      const scheme = value("credentialScheme");
+      if (scheme.toLowerCase() === "basic") {
+        let decoded = "";
+        try {
+          decoded = atob(secret);
+        } catch {
+          decoded = "";
+        }
+        if (!decoded.includes(":")) {
+          throw new Error('HTTP Basic secret must be base64("username:password") — for Fly Registry use base64("x:<fly-token>").');
+        }
+      }
       let origin = value("origin");
       if (!origin) throw new Error("API URL is required");
       let basePath = value("basePath") || "/";
@@ -524,7 +536,7 @@ async function submitConnectionForm(form: HTMLFormElement): Promise<void> {
       }
       body = {
         v: 1, kind, service, origin, basePath,
-        injection: { header: value("credentialHeader") || "Authorization", scheme: value("credentialScheme"), secret },
+        injection: { header: value("credentialHeader") || "Authorization", scheme, secret },
         capabilities: parseCapabilities(value("capabilities")),
         maxTtlSeconds: Number(value("maxTtlSeconds") || "900"),
         defaultTtlSeconds: Number(value("defaultTtlSeconds") || "300"),

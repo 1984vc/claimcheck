@@ -282,7 +282,14 @@ The relay filters caller headers, refuses redirects, strips
 `no-store` responses, and requires HTTPS DNS names checked against SSRF and
 path-traversal rules.
 
-The admin UI includes quick presets for **Fly Machines** (`https://api.machines.dev/v1/`, Bearer auth) and **Fly Registry** (`https://registry.fly.io/v2/`, Basic auth).
+The admin UI includes quick presets for **Fly Machines** (`https://api.machines.dev/v1/`, Bearer auth) and **Fly Registry** (`https://registry.fly.io/v2/`, Basic auth). The Fly Registry preset injects `Authorization: Basic <secret>` verbatim, so the connection secret must be `base64("x:<fly-token>")`, not the raw Fly token:
+
+```bash
+# macOS: copy base64("x:<fly-token>") to the clipboard
+{ printf 'x:'; pbpaste | tr -d '\r\n'; } | base64 | tr -d '\r\n' | pbcopy
+```
+
+The admin UI rejects a Basic secret that does not decode to `username:password`.
 
 For `kind: "postgres"` connections, use the SQL endpoint:
 
