@@ -7,7 +7,7 @@
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
     "build:relay": "node scripts/build-relay.mjs",
-    "relay:start": "node dist/relay.cjs",
+    "relay:start": "./dist/relay",
     "dev": "npm run build:client && wrangler dev -c wrangler.local.jsonc",
     "deploy": "npm run build:client && wrangler deploy -c wrangler.jsonc",
     "typecheck": "tsc --noEmit",
@@ -21,7 +21,6 @@
     "@hpke/dhkem-x25519": "^1.8.1",
     "hono": "^5.0.3",
     "pg": "^8.23.1",
-    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -33,7 +32,8 @@
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.173.1",
+    "ws": "^8.23.4"
   },
   "engines": {
     "node": ">=22.12.0"

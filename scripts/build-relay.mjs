@@ -1,17 +1,10 @@
-import { build } from "esbuild";
-import { mkdir } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 
-await mkdir("dist", { recursive: true });
-await build({
-  entryPoints: ["src/relay/server.ts"],
-  outfile: "dist/relay.cjs",
-  bundle: true,
-  platform: "node",
-  format: "cjs",
-  target: "node22",
-  external: ["pg-native", "bufferutil", "utf-8-validate"],
-  sourcemap: false,
-  minify: false,
-  legalComments: "none",
-  logLevel: "info",
-});
+mkdirSync("dist", { recursive: true });
+const result = spawnSync(
+  "go",
+  ["build", "-trimpath", "-ldflags=-s -w", "-o", "dist/relay", "./relay"],
+  { stdio: "inherit" },
+);
+process.exit(result.status ?? 1);

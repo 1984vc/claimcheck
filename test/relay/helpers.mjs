@@ -492,6 +492,7 @@ export async function startMockPostgres(options = {}) {
         const secret = crypto.randomBytes(4).readInt32BE(0);
         socket.write(callbacks.paramStatus("server_version", "15.8"));
         socket.write(callbacks.paramStatus("client_encoding", "UTF8"));
+        socket.write(callbacks.paramStatus("standard_conforming_strings", "on"));
         socket.write(callbacks.backendKeyData(pid, secret));
         socket.write(callbacks.ready("I"));
 
@@ -704,7 +705,7 @@ export async function startRelay({ vaultUrl, relayToken = "test-relay-token", en
   const port = await getFreePort();
   const stdout = [];
   const stderr = [];
-  const child = spawn(process.execPath, ["dist/relay.cjs"], {
+  const child = spawn(path.join(projectRoot, "dist", "relay"), [], {
     cwd: projectRoot,
     env: {
       ...process.env,

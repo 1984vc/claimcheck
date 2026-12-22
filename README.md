@@ -41,7 +41,7 @@ credential; the agent never sees the raw secret.
 It is a replacement for a self-hosted agent vault (inspired by Infisical Agent
 Vault) built on Cloudflare Workers, D1, Durable Objects, and Cloudflare Access.
 The vault, UI, approvals, and sealed credentials live on Cloudflare; the
-stateless relay can run as a Worker or as a standalone Node service, for example
+stateless relay can run as a Worker or as a standalone Go service, for example
 on Fly.io.
 
 <details>
@@ -139,7 +139,7 @@ flowchart LR
   Human["Human"] -->|"Cloudflare Access"| Vault
   Vault --> D1[("D1<br/>connections, ACLs, tokens, audit")]
   Vault --> Sessions[("VaultSession DO<br/>requests, grants, one-time tokens")]
-  Agent -->|"vs_... session token"| Relay["Relay Worker or Node<br/>/v1/http, /v1/sql"]
+  Agent -->|"vs_... session token"| Relay["Relay Worker or Go<br/>/v1/http, /v1/sql, /v1/pg"]
   Relay -->|"authorize"| Vault
   Relay -->|"injected credential"| Upstream["Upstream API or Postgres"]
 ```
@@ -260,6 +260,8 @@ The relay filters caller headers, refuses redirects, strips
 path-traversal rules. In combined mode the data plane is served only on the
 relay hostname.
 
+The admin UI includes quick presets for **Fly Machines** (`https://api.machines.dev/v1/`, Bearer auth) and **Fly Registry** (`https://registry.fly.io/v2/`, Basic auth).
+
 For `kind: "postgres"` connections, use the SQL endpoint:
 
 ```http
@@ -281,7 +283,7 @@ read-only SQL mode; use a least-privilege database role as the permission
 boundary.
 
 For full PostgreSQL sessions (`psql`, ORMs, `pg_dump`, transactions, extended
-query protocol, `COPY`), the standalone Node relay also exposes a WebSocket
+query protocol, `COPY`), the standalone Go relay also exposes a WebSocket
 wire tunnel at `GET /v1/pg/{connection}` (WebSocket upgrade). The hosted CLI
 wraps it in a loopback-only local listener:
 
@@ -304,7 +306,7 @@ PostgreSQL authentication handshake (`SCRAM-SHA-256`, MD5, or cleartext), and
 then forwards raw protocol bytes. The database password never reaches the dev
 box. Tunnels are bound by the grant expiry, re-checked for revocation/kill
 switch every 30 seconds, and close cleanly on client disconnect or idle
-timeout. This endpoint is Node-only; the Cloudflare Worker returns `501`
+timeout. This endpoint is relay-only; the Cloudflare Worker returns `501`
 `tunnel_unsupported_on_worker`.
 
 ### Roles and host separation
@@ -319,20 +321,20 @@ timeout. This endpoint is Node-only; the Cloudflare Worker returns `501`
   only. Owns D1, Durable Objects, and the record key.
 - **`proxy`**: data plane only, calling the vault over a private service
   binding. A proxy-only deployment needs no D1, Durable Object, or key binding.
-- **Standalone Node relay**: the same data-plane code in `src/relay/server.ts`,
-  running in a container or VM. It calls the vault's HTTP relay endpoint
+- **Standalone Go relay**: a Go service in `relay/`, running in a container or
+  VM. It implements the HTTP/SQL data plane and terminates Postgres wire
+  tunnels. It calls the vault's HTTP relay endpoint
   (`POST /v1/relay/authorize`) with the shared `VAULT_RELAY_TOKEN`. It has no
-  Cloudflare bindings and no decryption key. It also terminates Postgres wire
-  tunnels at `/v1/pg/{connection}`.
+  Cloudflare bindings and no decryption key.
 
 Cloudflare Workers cannot complete TLS to a Postgres server whose certificate
 chains to a private CA, such as Supabase's `Supabase Intermediate 2021 CA`:
 the Workers runtime always validates against public roots and ignores
 `pg`'s `rejectUnauthorized` setting. For those databases, run the standalone
-Node relay (for example on Fly.io). Node's `pg` supports `sslMode: "require"`
-with encryption and without certificate verification, and `verify-full` once
-the CA is installed in the Node trust store. On the Worker relay, use only
-Postgres servers with a publicly trusted certificate.
+Go relay (for example on Fly.io). It supports `sslMode: "require"` with
+encryption and without certificate verification, and `verify-full` using the
+system CA roots. On the Worker relay, use only Postgres servers with a
+publicly trusted certificate.
 
 ## Why Cloudflare-native
 
@@ -394,7 +396,7 @@ same `400 unavailable_item` response.
 | `POST /v1/revoke` | session token | Revoke a `vs_...` session |
 | `GET /v1/http/:connection/*` | `vs_...` | HTTP relay with injected credential |
 | `POST /v1/sql/:connection/query` | `vs_...` | Postgres query relay |
-| `GET /v1/pg/:connection` (WebSocket) | `vs_...` | Postgres wire tunnel (Node relay only) |
+| `GET /v1/pg/:connection` (WebSocket) | `vs_...` | Postgres wire tunnel (Go relay only) |
 
 ### Hosted CLI
 
@@ -566,11 +568,11 @@ mounted on the vault's public `fetch()` handler.
 
 </details>
 
-### Standalone relay on Node / Fly.io
+### Standalone relay on Go / Fly.io
 
-The same data plane is also packaged as a standalone Node service. The vault
-keeps the record key, D1, Durable Objects, approvals, and admin UI; the relay
-holds only the short-lived execution-plan request path.
+The same data plane is also packaged as a standalone Go service (single static
+binary). The vault keeps the record key, D1, Durable Objects, approvals, and
+admin UI; the relay holds only the short-lived execution-plan request path.
 
 1. Create a shared secret and store it on the vault as `VAULT_RELAY_TOKEN`
    (`wrangler secret put`). The public `/v1/*` Access bypass covers
@@ -591,7 +593,8 @@ available at `wss://<relay-host>/v1/pg/{connection}` and can be tuned with
 `900000`), `PG_TUNNEL_PING_MS` (default `25000`), `PG_TUNNEL_PONG_MS`
 (default `15000`), and `PG_TUNNEL_HANDSHAKE_MS` (default `12000`).
 
-The repository includes a multi-stage `Dockerfile` and `fly.toml`. On Fly.io:
+The repository includes a multi-stage `Dockerfile` (Go build with vendored
+modules into a nonroot distroless runtime) and `fly.toml`. On Fly.io:
 
 ```sh
 fly secrets set -a claimcheck-relay VAULT_URL="https://grant.example.com" \
@@ -601,8 +604,8 @@ fly deploy -a claimcheck-relay
 
 Set `/health` as the health check if desired; it reports `role: "proxy"`.
 Point the relay hostname at the Fly app, or keep Cloudflare's relay Worker for
-HTTP-only deployments and use Fly for Postgres workloads that need Node's TLS
-stack.
+HTTP-only deployments and use Fly for Postgres workloads that need the Go
+relay's TLS stack or wire tunnel.
 
 <details>
 <summary>Deploying through the relay</summary>
@@ -635,7 +638,7 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `BLOCKED_UPSTREAM_HOSTS` | Additional upstream hosts refused by SSRF checks. |
 | `VAULT_RELAY_TOKEN` | Shared secret for standalone relays (`/v1/relay/authorize` on the vault and `VAULT_RELAY_TOKEN` on the relay). |
 | `VAULT_URL` / `PORT` / `HOST` | Standalone relay settings for the vault origin and listen address. |
-| `PG_TUNNEL_*` | Standalone Node relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`). |
+| `PG_TUNNEL_*` | Standalone Go relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`, `AUTH_MS`). |
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | Cloudflare Access team domain and application audience tag. Required in production. |
 | `ADMIN_EMAILS` / `ADMIN_SUBS` | Admin allowlist for `/admin`; separate from ACLs. |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` | WebAuthn relying party; derived from `VAULT_PUBLIC_URL` when omitted. |
@@ -688,7 +691,7 @@ src/
   passkeys.ts          passkey storage/challenges + WebAuthn ceremonies
   proxy.ts             data-plane HTTP gateway + SQL auth/target handling
   sql.ts               Postgres query execution for the /v1/sql endpoint
-  relay/               standalone Node relay, HTTP vault client, Postgres wire tunnel
+  relay/               standalone Go relay, HTTP vault client, Postgres wire tunnel
   guide.ts             public agent guide (text, HTML, JSON)
   cli.ts               hosted agent CLI
   vault/
@@ -705,8 +708,9 @@ src/
 migrations/            D1 schema migrations
 docs/KEY_MANAGEMENT.md record-key storage, rotation, rollback, and recovery runbook
 scripts/               client/relay bundles, key generation, Wrangler-through-relay helper
-test/                  unit, Access JWT, WebAuthn, and Worker/D1/DO integration tests
-Dockerfile / fly.toml  standalone relay image and Fly.io config
+test/                  unit, Access JWT, WebAuthn, Worker/D1/DO, and Go relay integration tests
+Dockerfile / fly.toml  standalone Go relay image and Fly.io config
+go.mod / go.sum / vendor/  Go relay dependencies (vendored for reproducible builds)
 wrangler.example.jsonc deployment template (copy to wrangler.jsonc)
 wrangler.local.jsonc   local dev and tests
 assets/                Claimcheck icon
@@ -727,7 +731,7 @@ To read the code, start with these files in order:
 
 ```sh
 npm test                  # unit, WebAuthn, Access JWT, and end-to-end tests
-npm run test:relay        # standalone Node relay + Postgres wire tunnel tests
+npm run test:relay        # Go relay + HTTP proxy + SQL + Postgres wire tunnel tests
 npm run typecheck         # TypeScript checks
 npm run build:client      # bundle the browser UI into public/assets/app.js
 npm run dev               # local Wrangler dev on http://localhost:8787

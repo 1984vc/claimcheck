@@ -426,6 +426,18 @@ describe("claimcheck end-to-end", () => {
     expect(await relayGuide.text()).toContain("CLAIMCHECK RELAY");
   });
 
+  it("offers Fly Machines and Fly Registry presets on the new connection form", async () => {
+    const response = await appFetch(`${VAULT}/admin/connections/new`, {
+      headers: { "x-dev-email": ADMIN },
+    });
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('data-preset="fly-machines"');
+    expect(html).toContain('data-preset="fly-registry"');
+    expect(html).toContain("Fly Machines");
+    expect(html).toContain("Fly Registry");
+  });
+
   it("creates a sealed connection and serves only permitted capabilities from the authenticated catalog without exposing the secret", async () => {
     await addConnection({ id: "github-read", secret: "ghp_super_secret_value" });
     const { token: vaToken, tokenId } = await agentLogin(ADMIN);

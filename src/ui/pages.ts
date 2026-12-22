@@ -478,7 +478,8 @@ export function connectionFormPage(
                    <button type="button" class="preset-btn" data-preset="cloudflare">Cloudflare</button>
                    <button type="button" class="preset-btn" data-preset="github">GitHub</button>
                    <button type="button" class="preset-btn" data-preset="vercel">Vercel</button>
-                   <button type="button" class="preset-btn" data-preset="fly">Fly.io</button>
+                   <button type="button" class="preset-btn" data-preset="fly-machines">Fly Machines</button>
+                  <button type="button" class="preset-btn" data-preset="fly-registry">Fly Registry</button>
                    <button type="button" class="preset-btn" data-preset="openai">OpenAI</button>
                    <button type="button" class="preset-btn" data-preset="anthropic">Anthropic</button>
                    <button type="button" class="preset-btn" data-preset="stripe">Stripe</button>
@@ -526,7 +527,7 @@ export function connectionFormPage(
             </label>
             <label class="field">API Key / Secret
               <input name="credentialSecret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste token or API key">
-              <span class="field-hint">Injected as <span class="mono" id="auth-preview">Authorization: Bearer …</span></span>
+              <span class="field-hint">Injected as <span class="mono" id="auth-preview">Authorization: Bearer …</span>. For HTTP Basic (Fly Registry), use scheme <span class="mono">Basic</span> and paste <span class="mono">base64("x:&lt;fly-token&gt;")</span> as the secret.</span>
             </label>
           </div>
         </div>

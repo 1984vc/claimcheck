@@ -615,7 +615,7 @@ export function createVaultApp(): Hono<AppEnv> {
     return revokeSessionWithToken(c.req.raw, c.env);
   });
 
-  // Standalone relays (for example a Node service on Fly.io) call this endpoint
+  // Standalone relays (for example the Go service on Fly.io) call this endpoint
   // to obtain a single-use execution plan. The shared relay token keeps the
   // credential-bearing response off the public agent API.
   app.post("/v1/relay/authorize", async (c) => {

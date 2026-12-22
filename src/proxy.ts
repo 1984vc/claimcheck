@@ -363,7 +363,7 @@ Never print or log the session token.
       return jsonResponse(
         {
           error: "tunnel_unsupported_on_worker",
-          message: "Postgres wire tunnels require the standalone Node relay",
+          message: "Postgres wire tunnels require the standalone relay",
         },
         501,
         SECURITY_RESPONSE_HEADERS,

@@ -1,16 +1,12 @@
-FROM node:24-bookworm-slim AS build
+FROM golang:1.27-bookworm AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
-COPY tsconfig.json ./
-COPY src ./src
-COPY scripts ./scripts
-RUN npm run build:relay
+ENV CGO_ENABLED=0
+COPY go.mod go.sum ./
+COPY vendor ./vendor
+COPY relay ./relay
+RUN go build -mod=vendor -trimpath -ldflags="-s -w" -o /out/relay ./relay
 
-FROM node:24-bookworm-slim AS runtime
-WORKDIR /app
-ENV NODE_ENV=production
-COPY --from=build /app/dist/relay.cjs ./dist/relay.cjs
-USER node
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/relay /relay
 EXPOSE 8080
-CMD ["node", "dist/relay.cjs"]
+ENTRYPOINT ["/relay"]
