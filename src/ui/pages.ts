@@ -16,7 +16,7 @@ export interface PageContext {
   logoutUrl?: string;
 }
 
-type NavKey = "connections" | "access" | "admin-sessions" | "audit" | "sessions" | "passkeys" | "guide" | "approve" | "home";
+type NavKey = "connections" | "relays" | "access" | "admin-sessions" | "audit" | "sessions" | "passkeys" | "guide" | "approve" | "home";
 
 const ICONS = {
   shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2"/><path d="M12 13v3"/></svg>`,
@@ -53,6 +53,7 @@ function layout(
     ? `<div class="nav-group">
         <div class="nav-label">Workspace</div>
         ${navItem("/admin", "Connections", ICONS.plug, active === "connections")}
+        ${navItem("/admin/relays", "Relays", ICONS.key, active === "relays")}
         ${navItem("/admin/access", "People &amp; Access", ICONS.users, active === "access")}
         ${navItem("/admin/sessions", "All Sessions", ICONS.activity, active === "admin-sessions")}
         ${navItem("/admin/audit", "Audit Log", ICONS.scroll, active === "audit")}
@@ -416,6 +417,127 @@ export function adminHomePage(
       </div>
     </section>`,
     { active: "connections" },
+  );
+}
+
+export function relaysPage(
+  context: PageContext,
+  data: {
+    relays: Array<{
+      id: string;
+      name: string;
+      status: string;
+      createdAt: number;
+      createdBy: string;
+      lastUsedAt: number | null;
+      revokedAt: number | null;
+    }>;
+    created?: { id: string; name: string; token: string; rotated: boolean } | null;
+  },
+): string {
+  const activeCount = data.relays.filter((relay) => relay.status === "active").length;
+  const createdNotice = data.created
+    ? `<section class="card">
+        <div class="card-header">
+          <h2>${data.created.rotated ? "Relay secret rotated" : "Relay provisioned"}</h2>
+          <span class="badge status-active">${escapeHtml(data.created.name)}</span>
+        </div>
+        <div class="alert warn">
+          Copy this secret now. The vault stores only its SHA-256 hash, so it will not be shown again.
+          Put it on the relay as <span class="mono">VAULT_RELAY_TOKEN</span>; do not put it in the agent CLI.
+        </div>
+        <div class="field-grid">
+          <label class="field">Relay token
+            <input id="relay-secret-value" class="mono" readonly autocomplete="off" spellcheck="false" value="${escapeHtml(data.created.token)}">
+            <span class="field-hint">Relay ID <span class="mono">${escapeHtml(data.created.id)}</span>. Requests must include this token plus the agent/machine's <span class="mono">vs_...</span> session token.</span>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="button" data-copy-target="#relay-secret-value">Copy relay token</button>
+          <a class="button ghost" href="/admin/relays">Done</a>
+        </div>
+      </section>`
+    : "";
+  const rows = data.relays
+    .map(
+      (relay) => `<tr>
+        <td>
+          <span class="cell-title">${escapeHtml(relay.name)}</span>
+          <div class="cell-sub mono">${escapeHtml(relay.id)}</div>
+        </td>
+        <td>${statusBadge(relay.status)}</td>
+        <td>${formatTime(relay.createdAt)}</td>
+        <td>${relay.lastUsedAt ? formatTime(relay.lastUsedAt) : `<span class="subtle">never</span>`}</td>
+        <td>
+          ${
+            relay.status === "active"
+              ? `<div class="actions">
+                  <form method="post" action="/admin/relays/${escapeHtml(relay.id)}/rotate" class="inline">
+                    ${csrfField(context.csrf)}
+                    <button class="button ghost" type="submit">Rotate secret</button>
+                  </form>
+                  <form method="post" action="/admin/relays/${escapeHtml(relay.id)}/revoke" class="inline" data-confirm="Revoke this relay? Its token will stop working immediately.">
+                    ${csrfField(context.csrf)}
+                    <button class="button danger" type="submit">Revoke</button>
+                  </form>
+                </div>`
+              : `<span class="subtle">${relay.revokedAt ? `revoked ${escapeHtml(new Date(relay.revokedAt).toISOString())}` : "revoked"}</span>`
+          }
+        </td>
+      </tr>`,
+    )
+    .join("");
+  return layout(
+    "Relays",
+    context,
+    `<div class="page-header">
+      <div class="page-header-text">
+        <h1>Relays</h1>
+        <p class="page-subtitle">Provision standalone data-plane relays that may authenticate to the vault's plan endpoint.</p>
+      </div>
+    </div>
+    ${createdNotice}
+    <div class="stats-grid">
+      <div class="stat-tile">
+        <div class="stat-label">Total Relays</div>
+        <div class="stat-value">${data.relays.length}</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-label">Active Relays</div>
+        <div class="stat-value">${activeCount}</div>
+      </div>
+    </div>
+    <section class="card">
+      <div class="card-header">
+        <h2>Provision relay</h2>
+        <span class="subtle">Each relay gets its own revocable secret</span>
+      </div>
+      <form method="post" action="/admin/relays">
+        ${csrfField(context.csrf)}
+        <div class="field-grid">
+          <label class="field">Relay name
+            <input name="name" required maxlength="120" placeholder="e.g. fly-claimcheck-relay-sjc">
+            <span class="field-hint">Shown in the admin list and audit log. The generated token is displayed once.</span>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button class="button primary" type="submit">${ICONS.plus}<span>Create relay</span></button>
+        </div>
+      </form>
+      <p class="muted">A relay token authorizes only the relay-facing plan endpoint. The vault still requires a valid, unexpired agent/machine session grant, and every request is checked against the vault's ACL and kill switch.</p>
+    </section>
+    <section class="card">
+      <div class="card-header">
+        <h2>Registered Relays</h2>
+        <span class="subtle mono">${data.relays.length} total</span>
+      </div>
+      ${
+        rows
+          ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Relay</th><th>Status</th><th>Created</th><th>Last used</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          : `<div class="empty-state">No relays provisioned yet. Create one to deploy a standalone Go relay.</div>`
+      }
+    </section>`,
+    { active: "relays" },
   );
 }
 

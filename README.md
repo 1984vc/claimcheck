@@ -324,8 +324,11 @@ timeout. This endpoint is relay-only; the Cloudflare Worker returns `501`
 - **Standalone Go relay**: a Go service in `relay/`, running in a container or
   VM. It implements the HTTP/SQL data plane and terminates Postgres wire
   tunnels. It calls the vault's HTTP relay endpoint
-  (`POST /v1/relay/authorize`) with the shared `VAULT_RELAY_TOKEN`. It has no
-  Cloudflare bindings and no decryption key.
+  (`POST /v1/relay/authorize`) with its own per-relay secret provisioned and
+  revocable in the admin UI (`Admin → Relays`). The vault stores only the
+  secret's hash; the relay must present that secret together with the active
+  agent/machine session token. It has no Cloudflare bindings and no decryption
+  key.
 
 Cloudflare Workers cannot complete TLS to a Postgres server whose certificate
 chains to a private CA, such as Supabase's `Supabase Intermediate 2021 CA`:
@@ -574,14 +577,15 @@ The same data plane is also packaged as a standalone Go service (single static
 binary). The vault keeps the record key, D1, Durable Objects, approvals, and
 admin UI; the relay holds only the short-lived execution-plan request path.
 
-1. Create a shared secret and store it on the vault as `VAULT_RELAY_TOKEN`
-   (`wrangler secret put`). The public `/v1/*` Access bypass covers
-   `/v1/relay/authorize`; that endpoint requires this token.
-2. Run the relay with:
+1. In the vault admin UI, open **Admin → Relays**, create a relay, and copy
+   its one-time token. The vault stores only the token's SHA-256 hash. You can
+   rotate or revoke each relay independently; no shared Worker secret is used
+   for `/v1/relay/authorize`.
+2. Run the relay with its provisioned token:
 
 ```sh
 VAULT_URL="https://grant.example.com" \
-VAULT_RELAY_TOKEN="<same-secret>" \
+VAULT_RELAY_TOKEN="<relay token from Admin → Relays>" \
 npm run build:relay && npm run relay:start
 ```
 
@@ -598,7 +602,7 @@ modules into a nonroot distroless runtime) and `fly.toml`. On Fly.io:
 
 ```sh
 fly secrets set -a claimcheck-relay VAULT_URL="https://grant.example.com" \
-  VAULT_RELAY_TOKEN="<same-secret>"
+  VAULT_RELAY_TOKEN="<relay token from Admin → Relays>"
 fly deploy -a claimcheck-relay
 ```
 
@@ -636,7 +640,7 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `VAULT_PUBLIC_URL` / `VAULT_PUBLIC_HOST` | Public vault origin and host. |
 | `PROXY_PUBLIC_URL` / `PROXY_PUBLIC_HOST` | Public relay origin and host. |
 | `BLOCKED_UPSTREAM_HOSTS` | Additional upstream hosts refused by SSRF checks. |
-| `VAULT_RELAY_TOKEN` | Shared secret for standalone relays (`/v1/relay/authorize` on the vault and `VAULT_RELAY_TOKEN` on the relay). |
+| `VAULT_RELAY_TOKEN` (relay process only) | Per-relay secret provisioned in `Admin → Relays`; sent as `X-Vault-Relay-Token` to `/v1/relay/authorize` together with the agent/machine session token. |
 | `VAULT_URL` / `PORT` / `HOST` | Standalone relay settings for the vault origin and listen address. |
 | `PG_TUNNEL_*` | Standalone Go relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`, `AUTH_MS`). |
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | Cloudflare Access team domain and application audience tag. Required in production. |

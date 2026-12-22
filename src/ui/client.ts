@@ -606,6 +606,28 @@ if (approveForm) {
   });
 }
 
+// ── Copy-to-clipboard fields ─────────────────────────────────────────────────
+
+for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-copy-target]")) {
+  button.addEventListener("click", async () => {
+    const selector = button.dataset.copyTarget ?? "";
+    const input = selector ? document.querySelector<HTMLInputElement>(selector) : null;
+    if (!input) return;
+    const original = button.textContent;
+    try {
+      await navigator.clipboard.writeText(input.value);
+      input.select();
+      button.textContent = "Copied";
+      window.setTimeout(() => {
+        button.textContent = original;
+      }, 1600);
+    } catch {
+      input.select();
+      button.textContent = "Select and copy";
+    }
+  });
+}
+
 // ── Local timestamp formatting ──────────────────────────────────────────────
 
 const timeFormatter = new Intl.DateTimeFormat(undefined, {

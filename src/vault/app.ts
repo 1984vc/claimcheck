@@ -16,7 +16,6 @@ import {
 import {
   CsrfError,
   clientIp,
-  constantTimeEqualStrings,
   ensureCsrf,
   htmlResponse,
   jsonResponse,
@@ -40,6 +39,14 @@ import {
   rotateConnection,
 } from "./registry";
 import {
+  RelayError,
+  createRelay,
+  listRelays,
+  revokeRelay,
+  rotateRelay,
+  verifyRelayToken,
+} from "./relays";
+import {
   createAgentLogin,
   pollAgentLogin,
   verifyAgentToken,
@@ -57,6 +64,7 @@ import {
   messagePage,
   passkeysPage,
   reauthPage,
+  relaysPage,
   sessionsPage,
   standaloneMessagePage,
   type PageContext,
@@ -616,15 +624,22 @@ export function createVaultApp(): Hono<AppEnv> {
   });
 
   // Standalone relays (for example the Go service on Fly.io) call this endpoint
-  // to obtain a single-use execution plan. The shared relay token keeps the
-  // credential-bearing response off the public agent API.
+  // to obtain a single-use execution plan. Each relay is provisioned in the
+  // admin UI with its own secret; the vault stores only a hash of that secret.
+  // The caller must present the relay secret AND the active agent/machine
+  // session token. A relay secret alone never yields a credential.
   app.post("/v1/relay/authorize", async (c) => {
-    const expected = c.env.VAULT_RELAY_TOKEN?.trim() ?? "";
-    if (!expected) return jsonResponse({ error: "relay_token_not_configured" }, 503);
     const presented = c.req.header("x-vault-relay-token")?.trim() ?? "";
-    if (!presented || !constantTimeEqualStrings(presented, expected)) {
-      return jsonResponse({ error: "unauthorized" }, 401);
+    let relay: { id: string; name: string } | null;
+    try {
+      relay = await verifyRelayToken(c.env.DB, presented);
+    } catch (error) {
+      console.error("[relay] token verification failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      return jsonResponse({ error: "service_unavailable" }, 503);
     }
+    if (!relay) return jsonResponse({ error: "unauthorized" }, 401);
     const parsed = await parseJsonSafe(c.req.raw, 16_384);
     if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
     const input = parsed.value;
@@ -1431,6 +1446,91 @@ export function createVaultApp(): Hono<AppEnv> {
       }),
       setCookie,
     );
+  });
+
+  const relayPageData = async (db: D1Database) => ({
+    relays: (await listRelays(db)).map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      createdAt: row.created_at,
+      createdBy: row.created_by,
+      lastUsedAt: row.last_used_at,
+      revokedAt: row.revoked_at,
+    })),
+  });
+
+  app.get("/admin/relays", async (c) => {
+    const { context, setCookie } = pageContext(c);
+    return sendPage(relaysPage(context, await relayPageData(c.env.DB)), setCookie);
+  });
+
+  app.post("/admin/relays", async (c) => {
+    const identity = c.get("identity");
+    try {
+      const form = await readForm(c.req.raw);
+      if (!form) return errorPage(c, 413, "Too large", "The form submission was too large.");
+      verifyCsrf(c.req.raw, requestUrl(c.req.raw), form.get("csrf"));
+      const created = await createRelay(c.env.DB, identity, form.get("name"));
+      const { context, setCookie } = pageContext(c);
+      return sendPage(
+        relaysPage(context, {
+          ...(await relayPageData(c.env.DB)),
+          created: { id: created.id, name: created.name, token: created.token, rotated: false },
+        }),
+        setCookie,
+      );
+    } catch (error) {
+      if (error instanceof CsrfError) return errorPage(c, 403, "Forbidden", "Request origin or CSRF token did not match.");
+      if (error instanceof RelayError) return errorPage(c, error.status, "Relay error", error.message);
+      console.error("[relays] create failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      return errorPage(c, 503, "Unavailable", "Could not create the relay.");
+    }
+  });
+
+  app.post("/admin/relays/:id/rotate", async (c) => {
+    const identity = c.get("identity");
+    try {
+      const form = await readForm(c.req.raw);
+      if (!form) return errorPage(c, 413, "Too large", "The form submission was too large.");
+      verifyCsrf(c.req.raw, requestUrl(c.req.raw), form.get("csrf"));
+      const rotated = await rotateRelay(c.env.DB, identity, c.req.param("id"));
+      const { context, setCookie } = pageContext(c);
+      return sendPage(
+        relaysPage(context, {
+          ...(await relayPageData(c.env.DB)),
+          created: { id: rotated.id, name: rotated.name, token: rotated.token, rotated: true },
+        }),
+        setCookie,
+      );
+    } catch (error) {
+      if (error instanceof CsrfError) return errorPage(c, 403, "Forbidden", "Request origin or CSRF token did not match.");
+      if (error instanceof RelayError) return errorPage(c, error.status, "Relay error", error.message);
+      console.error("[relays] rotate failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      return errorPage(c, 503, "Unavailable", "Could not rotate the relay secret.");
+    }
+  });
+
+  app.post("/admin/relays/:id/revoke", async (c) => {
+    const identity = c.get("identity");
+    try {
+      const form = await readForm(c.req.raw);
+      if (!form) return errorPage(c, 413, "Too large", "The form submission was too large.");
+      verifyCsrf(c.req.raw, requestUrl(c.req.raw), form.get("csrf"));
+      await revokeRelay(c.env.DB, identity, c.req.param("id"));
+      return c.redirect("/admin/relays", 303);
+    } catch (error) {
+      if (error instanceof CsrfError) return errorPage(c, 403, "Forbidden", "Request origin or CSRF token did not match.");
+      if (error instanceof RelayError) return errorPage(c, error.status, "Relay error", error.message);
+      console.error("[relays] revoke failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      return errorPage(c, 503, "Unavailable", "Could not revoke the relay.");
+    }
   });
 
   app.get("/admin/connections/new", async (c) => {

@@ -6,6 +6,7 @@ import schemaSql from "../migrations/0001_init.sql?raw";
 import passkeysSql from "../migrations/0002_passkeys.sql?raw";
 import passkeyManageSql from "../migrations/0003_passkey_manage.sql?raw";
 import agentTokensSql from "../migrations/0004_agent_tokens.sql?raw";
+import relaysSql from "../migrations/0005_relays.sql?raw";
 import { recordAad } from "../src/shared/aad";
 import { sealToPublicKey } from "../src/crypto/hpke";
 import type { SealedEnvelope, SealedHttpBody, SealedPostgresBody } from "../src/shared/types";
@@ -30,6 +31,7 @@ async function appFetch(url: string, init?: RequestInit): Promise<Response> {
 
 async function resetDb(): Promise<void> {
   await testEnv.DB.exec(`
+    DROP TABLE IF EXISTS relays;
     DROP TABLE IF EXISTS agent_tokens;
     DROP TABLE IF EXISTS agent_login_requests;
     DROP TABLE IF EXISTS passkey_challenges;
@@ -45,7 +47,7 @@ async function resetDb(): Promise<void> {
     DROP TABLE IF EXISTS users;
     DROP TABLE IF EXISTS settings;
   `);
-  const statements = `${schemaSql}\n${passkeysSql}\n${passkeyManageSql}\n${agentTokensSql}`
+  const statements = `${schemaSql}\n${passkeysSql}\n${passkeyManageSql}\n${agentTokensSql}\n${relaysSql}`
     .replace(/--.*$/gm, "")
     .split(";")
     .map((statement) => statement.trim())
@@ -72,6 +74,27 @@ async function getAdminCsrf(): Promise<{ token: string; cookie: string }> {
   const html = await response.text();
   const cookie = csrfCookieFrom(response);
   return { token: csrfFromHtml(html), cookie: cookie.cookie };
+}
+
+async function provisionRelay(name: string): Promise<{ id: string; token: string; html: string }> {
+  const csrf = await getAdminCsrf();
+  const response = await humanFormPost("/admin/relays", ADMIN, csrf.token, csrf.cookie, { name });
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  const token = /<input id="relay-secret-value"[^>]*value="([^"]+)"/.exec(html)?.[1];
+  const id = /Relay ID <span class="mono">([0-9a-f-]{36})<\/span>/.exec(html)?.[1];
+  if (!token || !id) throw new Error("relay provision response did not contain token/id");
+  return { id, token, html };
+}
+
+async function rotateRelayViaAdmin(id: string): Promise<{ token: string; html: string }> {
+  const csrf = await getAdminCsrf();
+  const response = await humanFormPost(`/admin/relays/${id}/rotate`, ADMIN, csrf.token, csrf.cookie, {});
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  const token = /<input id="relay-secret-value"[^>]*value="([^"]+)"/.exec(html)?.[1];
+  if (!token) throw new Error("relay rotate response did not contain token");
+  return { token, html };
 }
 
 async function humanFormPost(
@@ -622,6 +645,14 @@ describe("claimcheck end-to-end", () => {
     const { response: approved } = await approve(created.requestId, created.code, ["github-read:read"]);
     expect(approved.status, await approved.text()).toBe(200);
     const token = await exchangeToken(created.requestId, created.pollToken);
+    const relay = await provisionRelay("test-relay");
+
+    // The vault stores only a hash of the per-relay token.
+    const relayRow = await testEnv.DB.prepare("SELECT secret_hash FROM relays WHERE id = ?")
+      .bind(relay.id)
+      .first<{ secret_hash: string }>();
+    expect(relayRow?.secret_hash).toBeTruthy();
+    expect(relayRow?.secret_hash).not.toContain(relay.token);
 
     const payload = {
       sessionToken: token,
@@ -639,8 +670,14 @@ describe("claimcheck end-to-end", () => {
 
     expect((await post({})).status).toBe(401);
     expect((await post({ "x-vault-relay-token": "wrong-token" })).status).toBe(401);
+    expect((await post({ "x-vault-relay-token": "test-relay-token" })).status).toBe(401);
 
-    const allowed = await post({ "x-vault-relay-token": "test-relay-token" });
+    // A relay secret alone never receives a credential-bearing plan.
+    const noSession = await post({ "x-vault-relay-token": relay.token }, { ...payload, sessionToken: "" });
+    expect(noSession.status).toBe(200);
+    expect(await noSession.json()).toEqual({ allow: false, reason: "invalid_session" });
+
+    const allowed = await post({ "x-vault-relay-token": relay.token });
     expect(allowed.status).toBe(200);
     expect(await allowed.json()).toMatchObject({
       allow: true,
@@ -654,18 +691,30 @@ describe("claimcheck end-to-end", () => {
     });
 
     const denied = await post(
-      { "x-vault-relay-token": "test-relay-token" },
+      { "x-vault-relay-token": relay.token },
       { ...payload, rawPath: "/repos/../admin" },
     );
     expect(denied.status).toBe(200);
     expect(await denied.json()).toEqual({ allow: false, reason: "invalid_path" });
 
     const tunnelMismatch = await post(
-      { "x-vault-relay-token": "test-relay-token" },
+      { "x-vault-relay-token": relay.token },
       { ...payload, mode: "tunnel" },
     );
     expect(tunnelMismatch.status).toBe(200);
     expect(await tunnelMismatch.json()).toEqual({ allow: false, reason: "kind_mismatch" });
+
+    // Rotating invalidates the old relay token immediately.
+    const rotated = await rotateRelayViaAdmin(relay.id);
+    expect(rotated.token).not.toBe(relay.token);
+    expect((await post({ "x-vault-relay-token": relay.token })).status).toBe(401);
+    expect((await post({ "x-vault-relay-token": rotated.token })).status).toBe(200);
+
+    // Revoking the relay blocks every future authorization call.
+    const csrf = await getAdminCsrf();
+    const revoked = await humanFormPost(`/admin/relays/${relay.id}/revoke`, ADMIN, csrf.token, csrf.cookie, {});
+    expect(revoked.status).toBe(303);
+    expect((await post({ "x-vault-relay-token": rotated.token })).status).toBe(401);
   });
 
   it("creates a sealed postgres connection with one write capability and authorizes SQL plans", async () => {
@@ -703,6 +752,7 @@ describe("claimcheck end-to-end", () => {
     const { response: approved } = await approve(created.requestId, created.code, ["prod-db:write"]);
     expect(approved.status, await approved.text()).toBe(200);
     const token = await exchangeToken(created.requestId, created.pollToken);
+    const relay = await provisionRelay("postgres-relay");
 
     const plan = await authorizeRequest(testEnv, {
       sessionToken: token,
@@ -727,7 +777,7 @@ describe("claimcheck end-to-end", () => {
 
     const tunnelPlan = await appFetch(`${VAULT}/v1/relay/authorize`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-vault-relay-token": "test-relay-token" },
+      headers: { "content-type": "application/json", "x-vault-relay-token": relay.token },
       body: JSON.stringify({
         sessionToken: token,
         connection: "prod-db",
