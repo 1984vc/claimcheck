@@ -38,9 +38,8 @@ The vault applies Postgres migrations embedded in `internal/store/migrations/` o
 
 ## Relay deployment (`claimcheck-relay`)
 
-`fly.toml` and `Dockerfile` package the `relay` role. Required Fly secrets:
+`fly.toml` and `Dockerfile` package the `relay` role. The relay reaches the loopback-only vault through Cloudflare Tunnel at the public vault URL; `VAULT_URL` is a non-secret env var in `fly.toml` (do not use the vault's Fly-internal/6PN address). Required Fly secret:
 
-- `VAULT_URL` — the internal vault base URL used for `POST /v1/relay/authorize`; it is never exposed by the relay's public responses
 - `VAULT_RELAY_TOKEN` — per-relay token provisioned under `Admin → Relays`
 
 The relay's public surface is intentionally minimal:
