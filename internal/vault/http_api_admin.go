@@ -56,22 +56,35 @@ func stringList(raw any) []string {
 }
 
 func (a *App) handleAPIMe(w http.ResponseWriter, r *http.Request) {
-	identity, ok := a.requireHuman(w, r, true)
+	identity, ok := a.requireHumanAccount(w, r)
 	if !ok {
+		return
+	}
+	state, err := a.store.GetAccountState(r.Context(), identity.Sub)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if state == nil {
+		shared.WriteJSON(w, 403, map[string]string{"error": "not_invited"})
 		return
 	}
 	origin := a.requestOrigin(r)
 	csrf := auth.EnsureCSRF(r, w, strings.HasPrefix(origin, "https://"))
 	vaultURL, relayURL := a.publicURLs(r)
 	shared.WriteJSON(w, 200, map[string]any{
-		"identity":         identity,
-		"admin":            auth.IsAdmin(identity, a.cfg.AuthConfig()),
-		"csrf":             csrf,
-		"logoutUrl":        auth.LogoutURL(a.cfg.AuthConfig(), origin+"/"),
-		"accessConfigured": auth.IsAccessConfigured(a.cfg.AuthConfig()),
-		"vaultUrl":         strings.TrimRight(vaultURL, "/"),
-		"relayUrl":         strings.TrimRight(relayURL, "/"),
-		"webAuthn":         map[string]any{"rpId": a.webAuthn.RPID, "origin": a.webAuthn.Origin, "ready": a.webReady},
+		"identity":               identity,
+		"status":                 state.Status,
+		"onboarding":             state.Status != "active",
+		"passkeyCount":           state.PasskeyCount,
+		"passkeyStepUpExpiresAt": a.passkeyStepUpExpiresAt(state, time.Now().UnixMilli()),
+		"admin":                  auth.IsAdmin(identity, a.cfg.AuthConfig()) && state.Status == "active",
+		"csrf":                   csrf,
+		"logoutUrl":              auth.LogoutURL(a.cfg.AuthConfig(), origin+"/"),
+		"accessConfigured":       auth.IsAccessConfigured(a.cfg.AuthConfig()),
+		"vaultUrl":               strings.TrimRight(vaultURL, "/"),
+		"relayUrl":               strings.TrimRight(relayURL, "/"),
+		"webAuthn":               map[string]any{"rpId": a.webAuthn.RPID, "origin": a.webAuthn.Origin, "ready": a.webReady},
 	})
 }
 
@@ -588,7 +601,8 @@ func (a *App) handleAdminAccess(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(eff)
 		userList = append(userList, map[string]any{
 			"id": u.ID, "email": u.Email, "name": u.Name, "status": u.Status,
-			"groups": userGroups, "effective": eff, "passkeyCount": passkeyCounts[u.ID],
+			"lastLoginAt": u.LastLoginAt,
+			"groups":      userGroups, "effective": eff, "passkeyCount": passkeyCounts[u.ID],
 		})
 	}
 	permList := make([]map[string]any, 0, len(permissions))
@@ -617,7 +631,60 @@ func (a *App) handleAdminAccess(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-var groupNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _-]{1,60}$`)
+var (
+	groupNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _-]{1,60}$`)
+	simpleEmail = regexp.MustCompile(`^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$`)
+)
+
+func (a *App) handleAdminInviteUser(w http.ResponseWriter, r *http.Request) {
+	identity, ok := a.requireAdminMutation(w, r)
+	if !ok {
+		return
+	}
+	input, status, code := readJSONBody(r, 4096)
+	if status != 0 {
+		shared.WriteJSON(w, status, map[string]string{"error": code})
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(stringValue(input["email"])))
+	if len(email) > 254 || !simpleEmail.MatchString(email) {
+		shared.WriteJSON(w, 400, map[string]string{"error": "Enter a valid email address."})
+		return
+	}
+	name := cleanField(input["name"], 100)
+	if utf8.RuneCountInString(name) > 100 {
+		shared.WriteJSON(w, 400, map[string]string{"error": "Name must be at most 100 characters."})
+		return
+	}
+	id, err := a.store.InviteUser(r.Context(), actorOf(identity), email, name)
+	if err != nil {
+		var se *store.Error
+		if errors.As(err, &se) {
+			shared.WriteJSON(w, se.Status, map[string]string{"error": se.Message})
+		} else {
+			shared.WriteJSON(w, 503, map[string]string{"error": "Could not invite the user."})
+		}
+		return
+	}
+	shared.WriteJSON(w, 201, map[string]any{"ok": true, "id": id, "email": email, "name": name, "status": "invited"})
+}
+
+func (a *App) handleAdminCancelInvite(w http.ResponseWriter, r *http.Request) {
+	identity, ok := a.requireAdminMutation(w, r)
+	if !ok {
+		return
+	}
+	if err := a.store.CancelInvite(r.Context(), actorOf(identity), r.PathValue("id")); err != nil {
+		var se *store.Error
+		if errors.As(err, &se) {
+			shared.WriteJSON(w, se.Status, map[string]string{"error": se.Message})
+		} else {
+			shared.WriteJSON(w, 503, map[string]string{"error": "Could not cancel the invitation."})
+		}
+		return
+	}
+	shared.WriteJSON(w, 200, map[string]any{"ok": true})
+}
 
 func (a *App) handleAdminCreateGroup(w http.ResponseWriter, r *http.Request) {
 	identity, ok := a.requireAdminMutation(w, r)
@@ -743,6 +810,10 @@ func (a *App) handleAdminGrantAccess(w http.ResponseWriter, r *http.Request) {
 		for _, u := range users {
 			if u.ID == subjectID {
 				exists = true
+				if u.Status != "active" {
+					shared.WriteJSON(w, 400, map[string]string{"error": "That user must finish onboarding and add a passkey before being granted access."})
+					return
+				}
 				break
 			}
 		}
@@ -813,14 +884,34 @@ func (a *App) handleAdminUserStatus(w http.ResponseWriter, r *http.Request) {
 		shared.WriteJSON(w, status, map[string]string{"error": code})
 		return
 	}
-	newStatus := "active"
-	if stringValue(input["status"]) == "suspended" {
-		newStatus = "suspended"
+	requested := stringValue(input["status"])
+	if requested != "active" && requested != "suspended" {
+		shared.WriteJSON(w, 400, map[string]string{"error": "Invalid user status."})
+		return
 	}
 	userID := r.PathValue("id")
-	if userID == identity.Sub && newStatus == "suspended" {
+	state, err := a.store.GetAccountState(r.Context(), userID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if state == nil {
+		shared.WriteJSON(w, 404, map[string]string{"error": "User not found."})
+		return
+	}
+	if userID == identity.Sub && requested == "suspended" {
 		shared.WriteJSON(w, 400, map[string]string{"error": "You cannot suspend your own account."})
 		return
+	}
+	newStatus := requested
+	if requested == "active" {
+		if state.Status == "onboarding" || state.Status == "invited" {
+			shared.WriteJSON(w, 400, map[string]string{"error": "The user must finish onboarding and add a passkey before becoming active."})
+			return
+		}
+		if state.PasskeyCount == 0 {
+			newStatus = "onboarding"
+		}
 	}
 	if err := a.store.SetUserStatus(r.Context(), actorOf(identity), userID, newStatus); err != nil {
 		var se *store.Error

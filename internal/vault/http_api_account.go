@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -221,8 +222,29 @@ func intToString(v int) string {
 	return string(buf[i:])
 }
 
+const passkeyStepUpWindow = 5 * time.Minute
+
+func (a *App) passkeyStepUpExpiresAt(state *store.AccountState, now int64) int64 {
+	if state == nil || state.PasskeyVerifiedAt <= 0 || state.PasskeyVerifiedAt > now+60_000 {
+		return 0
+	}
+	expires := state.PasskeyVerifiedAt + passkeyStepUpWindow.Milliseconds()
+	if expires <= now {
+		return 0
+	}
+	return expires
+}
+
+func (a *App) hasRecentPasskeyStepUp(ctx context.Context, userID string) (bool, error) {
+	state, err := a.store.GetAccountState(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return a.passkeyStepUpExpiresAt(state, time.Now().UnixMilli()) > 0, nil
+}
+
 func (a *App) handleAccountPasskeys(w http.ResponseWriter, r *http.Request) {
-	identity, ok := a.requireHuman(w, r, true)
+	identity, ok := a.requireHumanAccount(w, r)
 	if !ok {
 		return
 	}
@@ -231,7 +253,41 @@ func (a *App) handleAccountPasskeys(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	shared.WriteJSON(w, 200, map[string]any{"passkeys": passkeys})
+	state, err := a.store.GetAccountState(r.Context(), identity.Sub)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	status := "onboarding"
+	if state != nil {
+		status = state.Status
+	}
+	shared.WriteJSON(w, 200, map[string]any{
+		"passkeys":               passkeys,
+		"status":                 status,
+		"onboarding":             status != "active",
+		"passkeyStepUpExpiresAt": a.passkeyStepUpExpiresAt(state, time.Now().UnixMilli()),
+	})
+}
+
+func (a *App) handleAccountOnboardingComplete(w http.ResponseWriter, r *http.Request) {
+	identity, ok := a.requireAccountMutation(w, r)
+	if !ok {
+		return
+	}
+	if !a.requireFresh(w, r, identity, "/account/onboarding") {
+		return
+	}
+	if err := a.store.CompleteOnboarding(r.Context(), actorOf(identity), identity.Sub); err != nil {
+		var se *store.Error
+		if errors.As(err, &se) {
+			shared.WriteJSON(w, se.Status, map[string]string{"error": se.Message})
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
+	shared.WriteJSON(w, 200, map[string]any{"ok": true, "status": "active"})
 }
 
 func (a *App) requireFresh(w http.ResponseWriter, r *http.Request, identity *shared.Identity, fallbackPath string) bool {
@@ -247,7 +303,7 @@ func (a *App) requireFresh(w http.ResponseWriter, r *http.Request, identity *sha
 }
 
 func (a *App) handleAccountPasskeyManageOptions(w http.ResponseWriter, r *http.Request) {
-	identity, ok := a.requireHumanMutation(w, r)
+	identity, ok := a.requireAccountMutation(w, r)
 	if !ok {
 		return
 	}
@@ -279,7 +335,7 @@ func (a *App) handleAccountPasskeyManageOptions(w http.ResponseWriter, r *http.R
 }
 
 func (a *App) handleAccountPasskeyOptions(w http.ResponseWriter, r *http.Request) {
-	identity, ok := a.requireHumanMutation(w, r)
+	identity, ok := a.requireAccountMutation(w, r)
 	if !ok {
 		return
 	}
@@ -312,7 +368,7 @@ func (a *App) handleAccountPasskeyOptions(w http.ResponseWriter, r *http.Request
 }
 
 func (a *App) handleAccountPasskeyRegister(w http.ResponseWriter, r *http.Request) {
-	identity, ok := a.requireHumanMutation(w, r)
+	identity, ok := a.requireAccountMutation(w, r)
 	if !ok {
 		return
 	}
@@ -346,19 +402,35 @@ func (a *App) handleAccountPasskeyRegister(w http.ResponseWriter, r *http.Reques
 		shared.WriteJSON(w, 409, map[string]string{"error": "passkey_limit", "detail": "Remove an existing passkey before adding another."})
 		return
 	}
-	if len(existing) > 0 {
-		manage := readManageFields(func(name string) any { return input[name] })
-		if manage == nil {
-			shared.WriteJSON(w, 403, map[string]string{"error": "passkey_verification_required", "detail": "Verify an existing passkey before adding another."})
-			return
-		}
-		if _, err := a.verifyManagePasskey(r.Context(), identity, manage.ChallengeID, manage.CredentialID, manageCredentialMap(manage)); err != nil {
-			if _, ok := err.(*webauthn.WebAuthnError); ok {
-				shared.WriteJSON(w, 400, map[string]string{"error": err.Error()})
-				return
-			}
+	state, err := a.store.GetAccountState(r.Context(), identity.Sub)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if state == nil {
+		shared.WriteJSON(w, 403, map[string]string{"error": "account_inactive"})
+		return
+	}
+	if state.Status == "active" {
+		recent, err := a.hasRecentPasskeyStepUp(r.Context(), identity.Sub)
+		if err != nil {
 			writeStoreError(w, err)
 			return
+		}
+		if !recent {
+			manage := readManageFields(func(name string) any { return input[name] })
+			if manage == nil {
+				shared.WriteJSON(w, 403, map[string]string{"error": "passkey_verification_required", "detail": "Authenticate with an existing passkey before adding another."})
+				return
+			}
+			if _, err := a.verifyManagePasskey(r.Context(), identity, manage.ChallengeID, manage.CredentialID, manageCredentialMap(manage)); err != nil {
+				if _, ok := err.(*webauthn.WebAuthnError); ok {
+					shared.WriteJSON(w, 400, map[string]string{"error": err.Error()})
+					return
+				}
+				writeStoreError(w, err)
+				return
+			}
 		}
 	}
 	passkey, err := a.registerPasskey(r.Context(), identity, challengeID, input["credential"], input["name"])
@@ -385,7 +457,7 @@ func (a *App) handleAccountPasskeyRegister(w http.ResponseWriter, r *http.Reques
 }
 
 func (a *App) handleAccountPasskeyDelete(w http.ResponseWriter, r *http.Request) {
-	identity, ok := a.requireHumanMutation(w, r)
+	identity, ok := a.requireAccountMutation(w, r)
 	if !ok {
 		return
 	}
@@ -422,19 +494,41 @@ func (a *App) handleAccountPasskeyDelete(w http.ResponseWriter, r *http.Request)
 		shared.WriteJSON(w, status, map[string]string{"error": code})
 		return
 	}
-	manage := readManageFields(func(name string) any { return input[name] })
-	if manage == nil {
-		shared.WriteJSON(w, 403, map[string]string{"error": "passkey_verification_required", "detail": "Verify an existing passkey before removing a passkey."})
-		return
-	}
-	if _, err := a.verifyManagePasskey(r.Context(), identity, manage.ChallengeID, manage.CredentialID, manageCredentialMap(manage)); err != nil {
-		var wa *webauthn.WebAuthnError
-		if errors.As(err, &wa) {
-			shared.WriteJSON(w, 403, map[string]string{"error": "Passkey verification failed", "detail": wa.Message})
-			return
-		}
+	state, err := a.store.GetAccountState(r.Context(), identity.Sub)
+	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	if state == nil {
+		shared.WriteJSON(w, 403, map[string]string{"error": "account_inactive"})
+		return
+	}
+	if state.Status == "active" {
+		if len(existing) <= 1 {
+			shared.WriteJSON(w, 409, map[string]string{"error": "last_passkey", "detail": "You cannot remove your last passkey. Add another passkey first."})
+			return
+		}
+		recent, err := a.hasRecentPasskeyStepUp(r.Context(), identity.Sub)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if !recent {
+			manage := readManageFields(func(name string) any { return input[name] })
+			if manage == nil {
+				shared.WriteJSON(w, 403, map[string]string{"error": "passkey_verification_required", "detail": "Authenticate with an existing passkey before removing a passkey."})
+				return
+			}
+			if _, err := a.verifyManagePasskey(r.Context(), identity, manage.ChallengeID, manage.CredentialID, manageCredentialMap(manage)); err != nil {
+				var wa *webauthn.WebAuthnError
+				if errors.As(err, &wa) {
+					shared.WriteJSON(w, 403, map[string]string{"error": "Passkey verification failed", "detail": wa.Message})
+					return
+				}
+				writeStoreError(w, err)
+				return
+			}
+		}
 	}
 	if err := a.store.DeletePasskey(r.Context(), actorOf(identity), passkeyID, identity.Sub); err != nil {
 		writeStoreError(w, err)

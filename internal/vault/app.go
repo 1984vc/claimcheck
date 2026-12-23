@@ -127,6 +127,8 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("POST /api/admin/groups/{id}/members/{userId}/remove", a.handleAdminRemoveGroupMember)
 	m.HandleFunc("POST /api/admin/access", a.handleAdminGrantAccess)
 	m.HandleFunc("POST /api/admin/access/{permissionId}/delete", a.handleAdminDeletePermission)
+	m.HandleFunc("POST /api/admin/users/invite", a.handleAdminInviteUser)
+	m.HandleFunc("POST /api/admin/users/{id}/cancel", a.handleAdminCancelInvite)
 	m.HandleFunc("POST /api/admin/users/{id}/status", a.handleAdminUserStatus)
 	m.HandleFunc("POST /api/admin/users/{id}/passkeys/reset", a.handleAdminResetPasskeys)
 	m.HandleFunc("GET /api/admin/sessions", a.handleAdminSessions)
@@ -138,6 +140,7 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("POST /api/account/agent-tokens/{id}/revoke", a.handleAccountRevokeAgentToken)
 	m.HandleFunc("GET /api/account/login/{id}", a.handleAccountLoginGet)
 	m.HandleFunc("POST /api/account/login/{id}", a.handleAccountLoginPost)
+	m.HandleFunc("POST /api/account/onboarding/complete", a.handleAccountOnboardingComplete)
 	m.HandleFunc("GET /api/account/passkeys", a.handleAccountPasskeys)
 	m.HandleFunc("POST /api/account/passkeys/options", a.handleAccountPasskeyOptions)
 	m.HandleFunc("POST /api/account/passkeys/register", a.handleAccountPasskeyRegister)
@@ -304,11 +307,9 @@ func (a *App) handleAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleSPA(w http.ResponseWriter, r *http.Request) {
-	identity, ok := a.requireHuman(w, r, false)
-	if !ok {
+	if _, _, ok := a.currentHuman(w, r, false); !ok {
 		return
 	}
-	_ = identity
 	content, err := a.readDist("index.html")
 	if err != nil {
 		shared.WriteJSON(w, 503, map[string]string{"error": "service_unavailable"})
@@ -419,7 +420,10 @@ func (a *App) reauthURL(r *http.Request, fallbackPath string) string {
 	return auth.LogoutURL(a.cfg.AuthConfig(), origin+returnPath)
 }
 
-func (a *App) requireHuman(w http.ResponseWriter, r *http.Request, isAPI bool) (*shared.Identity, bool) {
+// currentHuman authenticates the Access identity and records the login. It
+// accepts active and onboarding users; suspended and uninvited accounts are
+// rejected here.
+func (a *App) currentHuman(w http.ResponseWriter, r *http.Request, isAPI bool) (*shared.Identity, string, bool) {
 	identity, err := auth.Authenticate(r, a.cfg.AuthConfig())
 	if err != nil || identity == nil {
 		if isAPI {
@@ -427,9 +431,9 @@ func (a *App) requireHuman(w http.ResponseWriter, r *http.Request, isAPI bool) (
 		} else {
 			shared.WriteHTML(w, 401, standaloneMessageHTML("Access required", "Access required", "This page is protected by Cloudflare Access. Sign in to continue.", "Sign in", r.URL.Path))
 		}
-		return nil, false
+		return nil, "", false
 	}
-	status, err := a.store.EnsureUser(r.Context(), store.IdentityLike{Sub: identity.Sub, Email: identity.Email, Name: identity.Name})
+	status, err := a.store.EnsureUser(r.Context(), store.IdentityLike{Sub: identity.Sub, Email: identity.Email, Name: identity.Name}, auth.IsAdmin(identity, a.cfg.AuthConfig()))
 	if err != nil {
 		log.Printf("[auth] could not upsert user: %s", shared.SanitizeErrorMessage(err))
 		if isAPI {
@@ -437,14 +441,63 @@ func (a *App) requireHuman(w http.ResponseWriter, r *http.Request, isAPI bool) (
 		} else {
 			shared.WriteHTML(w, 503, standaloneMessageHTML("Service unavailable", "Service unavailable", "The vault is temporarily unavailable. Try again shortly.", "", ""))
 		}
-		return nil, false
+		return nil, "", false
 	}
-	if status != "active" {
+	if status == "not_invited" {
+		if isAPI {
+			shared.WriteJSON(w, 403, map[string]any{
+				"error":  "not_invited",
+				"detail": "This account has not been invited. Ask an administrator to invite your email first.",
+			})
+		} else {
+			shared.WriteHTML(w, 403, standaloneMessageHTML("Not invited", "Not invited", "This account has not been invited to this vault. Ask an administrator to invite your email first.", "", ""))
+		}
+		return nil, "", false
+	}
+	if status == "suspended" {
 		if isAPI {
 			shared.WriteJSON(w, 403, map[string]string{"error": "account_suspended"})
 		} else {
 			shared.WriteHTML(w, 403, standaloneMessageHTML("Suspended", "Account suspended", "Your access to this vault has been suspended.", "", ""))
 		}
+		return nil, "", false
+	}
+	if status != "active" && status != "onboarding" {
+		if isAPI {
+			shared.WriteJSON(w, 403, map[string]string{"error": "account_inactive"})
+		} else {
+			shared.WriteHTML(w, 403, standaloneMessageHTML("Inactive", "Account inactive", "Your account is not active.", "", ""))
+		}
+		return nil, "", false
+	}
+	return identity, status, true
+}
+
+// requireHuman requires an active (onboarded) account.
+func (a *App) requireHuman(w http.ResponseWriter, r *http.Request, isAPI bool) (*shared.Identity, bool) {
+	identity, status, ok := a.currentHuman(w, r, isAPI)
+	if !ok {
+		return nil, false
+	}
+	if status != "active" {
+		if isAPI {
+			shared.WriteJSON(w, 403, map[string]any{
+				"error":  "onboarding_required",
+				"detail": "Finish onboarding and add at least one passkey before using the vault.",
+			})
+		} else {
+			shared.WriteHTML(w, 403, standaloneMessageHTML("Onboarding", "Finish onboarding", "Add at least one passkey to activate your account.", "Continue", "/account/onboarding"))
+		}
+		return nil, false
+	}
+	return identity, true
+}
+
+// requireHumanAccount allows both onboarding and active accounts. Used for
+// /api/me, onboarding, and passkey management routes.
+func (a *App) requireHumanAccount(w http.ResponseWriter, r *http.Request) (*shared.Identity, bool) {
+	identity, _, ok := a.currentHuman(w, r, true)
+	if !ok {
 		return nil, false
 	}
 	return identity, true
@@ -494,6 +547,18 @@ func (a *App) checkCSRF(w http.ResponseWriter, r *http.Request) bool {
 
 func (a *App) requireHumanMutation(w http.ResponseWriter, r *http.Request) (*shared.Identity, bool) {
 	identity, ok := a.requireHuman(w, r, true)
+	if !ok {
+		return nil, false
+	}
+	if !a.checkCSRF(w, r) {
+		return nil, false
+	}
+	return identity, true
+}
+
+// requireAccountMutation allows onboarding and active accounts with CSRF.
+func (a *App) requireAccountMutation(w http.ResponseWriter, r *http.Request) (*shared.Identity, bool) {
+	identity, ok := a.requireHumanAccount(w, r)
 	if !ok {
 		return nil, false
 	}

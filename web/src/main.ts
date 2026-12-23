@@ -11,6 +11,10 @@ interface Identity {
 interface Me {
   identity: Identity;
   admin: boolean;
+  status: string;
+  onboarding: boolean;
+  passkeyCount: number;
+  passkeyStepUpExpiresAt: number;
   csrf: string;
   logoutUrl: string;
   accessConfigured: boolean;
@@ -76,7 +80,7 @@ function layout(title: string, content: string, active = "", narrow = false): st
   if (!me) return `<main class="public-main"><section class="card"><h1>Loading…</h1></section></main>`;
   const initial = (me.identity.email.trim()[0] ?? "?").toUpperCase();
   const sourceLabel = me.identity.source === "access" ? "Cloudflare Access" : "Local Dev";
-  const adminNav = me.admin
+  const adminNav = me.admin && !me.onboarding
     ? `<div class="nav-group">
         <div class="nav-label">Workspace</div>
         ${navItem("/admin", "Connections", ICONS.plug!, active)}
@@ -86,6 +90,14 @@ function layout(title: string, content: string, active = "", narrow = false): st
         ${navItem("/admin/audit", "Audit Log", ICONS.scroll!, active)}
       </div>`
     : "";
+  const accountNav = me.onboarding
+    ? ""
+    : `<div class="nav-group">
+          <div class="nav-label">Account</div>
+          ${navItem("/account/sessions", "Your Sessions", ICONS.activity!, active)}
+          ${navItem("/account/passkeys", "Passkeys", ICONS.key!, active)}
+          <a class="nav-item" href="/" data-native="1">${ICONS.book}<span>Agent Guide</span></a>
+        </div>`;
   const logout =
     me.identity.source === "access"
       ? `<a class="signout-link" href="${esc(me.logoutUrl)}" data-native="1">${ICONS.logout}<span>Sign out</span></a>`
@@ -102,7 +114,7 @@ function layout(title: string, content: string, active = "", narrow = false): st
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand-link" href="${me.admin ? "/admin" : "/account/sessions"}">
+      <a class="brand-link" href="${me.onboarding ? "/account/onboarding" : me.admin ? "/admin" : "/account/sessions"}">
         <span class="brand-mark">${ICONS.shield}</span>
         <span class="brand-text">
           <span class="brand-name">Claimcheck</span>
@@ -111,12 +123,7 @@ function layout(title: string, content: string, active = "", narrow = false): st
       </a>
       <nav class="sidebar-nav" aria-label="Primary">
         ${adminNav}
-        <div class="nav-group">
-          <div class="nav-label">Account</div>
-          ${navItem("/account/sessions", "Your Sessions", ICONS.activity!, active)}
-          ${navItem("/account/passkeys", "Passkeys", ICONS.key!, active)}
-          <a class="nav-item" href="/" data-native="1">${ICONS.book}<span>Agent Guide</span></a>
-        </div>
+        ${accountNav}
       </nav>
       <div class="sidebar-footer">
         <div class="user-chip">
@@ -157,6 +164,9 @@ async function api(path: string, options: { method?: string; body?: unknown; pla
   if (!response.ok) {
     if (typeof data.reauthUrl === "string" && data.reauthUrl) {
       window.location.assign(data.reauthUrl);
+    }
+    if (data.error === "onboarding_required" && location.pathname !== "/account/onboarding") {
+      window.location.assign("/account/onboarding");
     }
     if (response.status === 401 && path !== "/api/me") {
       showAccessRequired();
@@ -843,14 +853,23 @@ async function viewAccess(): Promise<void> {
   const relays: any[] = data.relays ?? [];
   const userRows = users
     .map(
-      (u) => `<tr>
-        <td><div class="cell-title">${esc(u.email)}</div><div class="cell-sub mono">${esc(u.id)}</div></td>
+      (u) => {
+        const statusAction =
+          u.status === "invited"
+            ? `<form data-action="/api/admin/users/${encodeURIComponent(u.id)}/cancel" data-confirm="Cancel the invitation for ${esc(u.email)}?" class="inline"><button class="button danger small" type="submit">Cancel invite</button></form>`
+            : u.status === "onboarding"
+              ? `<span class="subtle">awaiting setup</span>`
+              : `<form data-action="/api/admin/users/${encodeURIComponent(u.id)}/status" data-status="${u.status === "active" ? "suspended" : "active"}" class="inline user-status-form"><button class="button ${u.status === "active" ? "danger" : ""} small" type="submit">${u.status === "active" ? "Suspend" : "Reactivate"}</button></form>`;
+        const lastLogin = u.lastLoginAt ? `<div class="cell-sub">Last login ${formatTime(u.lastLoginAt)}</div>` : "";
+        return `<tr>
+        <td><div class="cell-title">${esc(u.email)}</div><div class="cell-sub mono">${esc(u.id)}</div>${lastLogin}</td>
         <td>${statusBadge(u.status)}</td>
-        <td>${u.passkeyCount > 0 ? `<div class="row-actions"><span class="badge status-active">${u.passkeyCount} registered</span><form data-action="/api/admin/users/${encodeURIComponent(u.id)}/passkeys/reset" data-confirm="Remove all passkeys for this user? They can register a new passkey after signing in again." class="inline"><button class="button danger small" type="submit">Reset</button></form></div>` : `<span class="subtle">none</span>`}</td>
+        <td>${u.passkeyCount > 0 ? `<div class="row-actions"><span class="badge status-active">${u.passkeyCount} registered</span><form data-action="/api/admin/users/${encodeURIComponent(u.id)}/passkeys/reset" data-confirm="Remove all passkeys for this user? They will need to complete onboarding and add a passkey again." class="inline"><button class="button danger small" type="submit">Reset</button></form></div>` : `<span class="subtle">none</span>`}</td>
         <td>${u.groups.map((g: string) => `<span class="pill">${esc(g)}</span>`).join(" ") || `<span class="subtle">none</span>`}</td>
         <td>${u.effective.map((e: string) => `<span class="mono pill">${esc(e)}</span>`).join(" ") || `<span class="subtle">none</span>`}</td>
-        <td class="cell-right"><form data-action="/api/admin/users/${encodeURIComponent(u.id)}/status" data-status="${u.status === "active" ? "suspended" : "active"}" class="inline user-status-form"><button class="button ${u.status === "active" ? "danger" : ""} small" type="submit">${u.status === "active" ? "Suspend" : "Reactivate"}</button></form></td>
-      </tr>`,
+        <td class="cell-right">${statusAction}</td>
+      </tr>`;
+      },
     )
     .join("");
   const groupCards = groups
@@ -873,9 +892,10 @@ async function viewAccess(): Promise<void> {
       </tr>`,
     )
     .join("");
+  const activeUsers = users.filter((u) => u.status === "active");
   const subjectOptions = [
     ...groups.map((g) => `<option value="group:${esc(g.id)}">group · ${esc(g.name)}</option>`),
-    ...users.map((u) => `<option value="user:${esc(u.id)}">user · ${esc(u.email)}</option>`),
+    ...activeUsers.map((u) => `<option value="user:${esc(u.id)}">user · ${esc(u.email)}</option>`),
   ].join("");
   const capabilityOptions = connections
     .flatMap((c) => Object.entries(c.capabilities ?? {}).map(([name, info]: [string, any]) => `<option value="${esc(c.id)}:${esc(name)}">${esc(c.id)}:${esc(name)} (${esc(info.risk)})</option>`))
@@ -901,7 +921,8 @@ async function viewAccess(): Promise<void> {
     </section>
     <section class="card">
       <div class="card-header"><h2>Users</h2><span class="subtle mono">${users.length} total</span></div>
-      <p class="muted">Users appear after their first verified visit through Cloudflare Access. Groups grant eligibility, not automatic sessions.</p>
+      <p class="muted">Invite people by email; no email is sent. On their first Cloudflare Access login they add one or more passkeys to finish onboarding and become active. Only active users can be added to groups or granted access.</p>
+      <form id="user-invite-form" class="inline-form"><input name="email" type="email" required placeholder="user@example.com"><input name="name" maxlength="100" placeholder="name (optional)"><button class="button" type="submit">Invite user</button></form>
       <div class="table-scroll"><table class="grid"><thead><tr><th>User</th><th>Status</th><th>Passkeys</th><th>Groups</th><th>Effective access</th><th></th></tr></thead><tbody>${userRows || `<tr><td colspan="6" class="subtle">No users yet.</td></tr>`}</tbody></table></div>
     </section>`;
   setApp(layout("People & access", content, "/admin/access"));
@@ -917,6 +938,17 @@ async function viewAccess(): Promise<void> {
       }
     });
   }
+  document.getElementById("user-invite-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    try {
+      const fd = new FormData(form);
+      await api("/api/admin/users/invite", { method: "POST", body: { email: fd.get("email"), name: fd.get("name") } });
+      await render();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not invite the user.");
+    }
+  });
   document.getElementById("access-grant-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
@@ -1103,10 +1135,42 @@ function managePayload(manage: Record<string, string>): Record<string, string> {
   };
 }
 
-async function viewPasskeys(): Promise<void> {
-  const data = await api("/api/account/passkeys");
-  const passkeys: any[] = data.passkeys ?? [];
-  const rows = passkeys
+async function registerNewPasskey(name: string, manage: Record<string, string> | null): Promise<void> {
+  if (!window.PublicKeyCredential || !navigator.credentials) throw new Error("This browser does not support passkeys (WebAuthn)");
+  const options = await api("/api/account/passkeys/options", { method: "POST", body: {} });
+  const publicKey = options.publicKey;
+  const creationOptions = {
+    ...publicKey,
+    challenge: b64urlToBuffer(publicKey.challenge),
+    user: { ...publicKey.user, id: b64urlToBuffer(publicKey.user.id) },
+    excludeCredentials: (publicKey.excludeCredentials ?? []).map((entry: any) => ({ ...entry, id: b64urlToBuffer(entry.id) })),
+  };
+  const credential = (await navigator.credentials.create({ publicKey: creationOptions as PublicKeyCredentialCreationOptions })) as PublicKeyCredential | null;
+  if (!credential) throw new Error("Passkey registration was cancelled");
+  const response = credential.response as AuthenticatorAttestationResponse;
+  const transports = typeof response.getTransports === "function" ? response.getTransports() : [];
+  await api("/api/account/passkeys/register", {
+    method: "POST",
+    body: {
+      challengeId: options.challengeId,
+      name,
+      credential: {
+        id: credential.id,
+        rawId: bufferToB64url(credential.rawId),
+        type: credential.type,
+        response: {
+          clientDataJSON: bufferToB64url(response.clientDataJSON),
+          attestationObject: bufferToB64url(response.attestationObject),
+          transports,
+        },
+      },
+      ...(manage ? managePayload(manage) : {}),
+    },
+  });
+}
+
+function passkeyRows(passkeys: any[]): string {
+  return passkeys
     .map(
       (p) => `<tr>
         <td><span class="cell-title">${esc(p.name)}</span></td>
@@ -1117,6 +1181,92 @@ async function viewPasskeys(): Promise<void> {
       </tr>`,
     )
     .join("");
+}
+
+function bindPasskeyRemove(useManage: boolean, stepUpUntil: number, showError: (message: string) => void): void {
+  for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-remove-passkey]"))) {
+    button.addEventListener("click", async () => {
+      if (button.dataset.confirm && !window.confirm(button.dataset.confirm)) return;
+      button.disabled = true;
+      try {
+        let body: Record<string, string> = {};
+        if (useManage && stepUpUntil <= Date.now()) {
+          const manage = await getManageAssertion();
+          if (!manage) throw new Error("No registered passkey is available for verification");
+          body = managePayload(manage);
+        }
+        await api(`/api/account/passkeys/${encodeURIComponent(button.dataset.removePasskey ?? "")}/delete`, {
+          method: "POST",
+          body,
+        });
+        await render();
+      } catch (error) {
+        button.disabled = false;
+        showError(error instanceof Error ? error.message : "Passkey removal failed");
+      }
+    });
+  }
+}
+
+async function viewOnboarding(): Promise<void> {
+  const data = await api("/api/account/passkeys");
+  const passkeys: any[] = data.passkeys ?? [];
+  const rows = passkeyRows(passkeys);
+  const content = `<div class="page-header"><div class="page-header-text"><h1>Set up your account</h1><p class="page-subtitle">Welcome, <strong>${esc(me!.identity.email)}</strong>. Add one or more passkeys, then finish onboarding to activate your account.</p></div></div>
+    <section class="card card-accent">
+      <h2>Add your passkeys</h2>
+      <p class="muted">Passkeys use the biometric, screen lock, or security key on your devices. You can add several now so you have a backup. The private keys stay on your devices; the vault stores only public keys. Adding multiple passkeys is only open while you are onboarding.</p>
+      <div class="inline-form"><input id="passkey-name" maxlength="60" placeholder="Passkey name (e.g. MacBook Touch ID)"><button id="passkey-register" class="button primary" type="button">${ICONS.key}<span>Add passkey</span></button></div>
+      <div id="passkey-error" class="alert danger" hidden></div>
+      <div class="card-header" style="margin-top:1rem"><h2>Added passkeys</h2><span class="subtle mono">${passkeys.length} registered</span></div>
+      ${rows ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Name</th><th>Added</th><th>Last used</th><th>Type</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state">No passkeys yet. Add at least one to finish onboarding.</div>`}
+      <div class="actions"><button id="onboarding-finish" class="button primary" type="button"${passkeys.length === 0 ? " disabled" : ""}>Finish onboarding</button></div>
+      <p class="field-hint">After onboarding, adding or removing passkeys requires authenticating with an existing passkey first (valid for 5 minutes).</p>
+      <div id="onboarding-error" class="alert danger" hidden></div>
+    </section>`;
+  setApp(layout("Set up your account", content, "/account/onboarding", true));
+  const errorBox = document.getElementById("passkey-error");
+  const onboardingError = document.getElementById("onboarding-error");
+  const showError = (message: string) => {
+    if (errorBox) {
+      errorBox.textContent = message;
+      errorBox.hidden = false;
+    }
+  };
+  const registerButton = document.getElementById("passkey-register") as HTMLButtonElement | null;
+  registerButton?.addEventListener("click", async () => {
+    if (errorBox) errorBox.hidden = true;
+    registerButton.disabled = true;
+    try {
+      const name = document.querySelector<HTMLInputElement>("#passkey-name")?.value.trim() ?? "";
+      await registerNewPasskey(name, null);
+      await render();
+    } catch (error) {
+      showError(error instanceof Error ? error.message : "Could not register the passkey");
+      registerButton.disabled = false;
+    }
+  });
+  bindPasskeyRemove(false, 0, showError);
+  document.getElementById("onboarding-finish")?.addEventListener("click", async () => {
+    if (onboardingError) onboardingError.hidden = true;
+    try {
+      await api("/api/account/onboarding/complete", { method: "POST", body: {} });
+      me = (await api("/api/me")) as Me;
+      navigate(me.admin ? "/admin" : "/account/sessions");
+    } catch (error) {
+      if (onboardingError) {
+        onboardingError.textContent = error instanceof Error ? error.message : "Could not finish onboarding";
+        onboardingError.hidden = false;
+      }
+    }
+  });
+}
+
+async function viewPasskeys(): Promise<void> {
+  const data = await api("/api/account/passkeys");
+  const passkeys: any[] = data.passkeys ?? [];
+  const stepUpUntil = Number(data.passkeyStepUpExpiresAt ?? 0);
+  const rows = passkeyRows(passkeys);
   const content = `<div class="page-header"><div class="page-header-text"><h1>Passkeys</h1><p class="page-subtitle">Registered to <strong>${esc(me!.identity.email)}</strong>. Connections marked <span class="badge passkey-badge">passkey required</span> prompt for a fresh biometric, screen lock, or hardware key assertion at approval.</p></div></div>
     <section class="card">
       <div class="card-header"><h2>Registered passkeys</h2><span class="subtle mono">${passkeys.length} registered</span></div>
@@ -1124,7 +1274,7 @@ async function viewPasskeys(): Promise<void> {
     </section>
     <section class="card">
       <h2>Add a passkey</h2>
-      <p class="muted">The private key stays on your device; the vault stores only the public key. Requires a recent Access sign-in (within 15 minutes).</p>
+      <p class="muted">The private key stays on your device; the vault stores only the public key. Requires a recent Access sign-in (within 15 minutes) and authenticating with an existing passkey. Passkey verification stays valid for 5 minutes.</p>
       <div class="inline-form"><input id="passkey-name" maxlength="60" placeholder="Passkey name (e.g. MacBook Touch ID)"><button id="passkey-register" class="button primary" type="button">${ICONS.key}<span>Register passkey</span></button></div>
       <div id="passkey-error" class="alert danger" hidden></div>
     </section>`;
@@ -1141,63 +1291,16 @@ async function viewPasskeys(): Promise<void> {
     if (errorBox) errorBox.hidden = true;
     registerButton.disabled = true;
     try {
-      if (!window.PublicKeyCredential || !navigator.credentials) throw new Error("This browser does not support passkeys (WebAuthn)");
-      const manage = await getManageAssertion();
-      const options = await api("/api/account/passkeys/options", { method: "POST", body: {} });
-      const publicKey = options.publicKey;
-      const creationOptions = {
-        ...publicKey,
-        challenge: b64urlToBuffer(publicKey.challenge),
-        user: { ...publicKey.user, id: b64urlToBuffer(publicKey.user.id) },
-        excludeCredentials: (publicKey.excludeCredentials ?? []).map((entry: any) => ({ ...entry, id: b64urlToBuffer(entry.id) })),
-      };
-      const credential = (await navigator.credentials.create({ publicKey: creationOptions as PublicKeyCredentialCreationOptions })) as PublicKeyCredential | null;
-      if (!credential) throw new Error("Passkey registration was cancelled");
-      const response = credential.response as AuthenticatorAttestationResponse;
-      const transports = typeof response.getTransports === "function" ? response.getTransports() : [];
+      const manage = stepUpUntil > Date.now() ? null : await getManageAssertion();
       const name = document.querySelector<HTMLInputElement>("#passkey-name")?.value.trim() ?? "";
-      await api("/api/account/passkeys/register", {
-        method: "POST",
-        body: {
-          challengeId: options.challengeId,
-          name,
-          credential: {
-            id: credential.id,
-            rawId: bufferToB64url(credential.rawId),
-            type: credential.type,
-            response: {
-              clientDataJSON: bufferToB64url(response.clientDataJSON),
-              attestationObject: bufferToB64url(response.attestationObject),
-              transports,
-            },
-          },
-          ...(manage ? managePayload(manage) : {}),
-        },
-      });
+      await registerNewPasskey(name, manage);
       await render();
     } catch (error) {
       showError(error instanceof Error ? error.message : "Could not register the passkey");
       registerButton.disabled = false;
     }
   });
-  for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-remove-passkey]"))) {
-    button.addEventListener("click", async () => {
-      if (button.dataset.confirm && !window.confirm(button.dataset.confirm)) return;
-      button.disabled = true;
-      try {
-        const manage = await getManageAssertion();
-        if (!manage) throw new Error("No registered passkey is available for verification");
-        await api(`/api/account/passkeys/${encodeURIComponent(button.dataset.removePasskey ?? "")}/delete`, {
-          method: "POST",
-          body: managePayload(manage),
-        });
-        await render();
-      } catch (error) {
-        button.disabled = false;
-        alert(error instanceof Error ? error.message : "Passkey verification failed");
-      }
-    });
-  }
+  bindPasskeyRemove(true, stepUpUntil, (message) => alert(message));
 }
 
 // ── Account: Agent login approval ──────────────────────────────────────────
@@ -1360,6 +1463,16 @@ async function viewApprove(id: string): Promise<void> {
 // ── Router & bootstrap ─────────────────────────────────────────────────────
 
 async function render(): Promise<void> {
+  if (me?.onboarding) {
+    if (location.pathname !== "/account/onboarding") {
+      window.history.replaceState({}, "", "/account/onboarding");
+    }
+    return viewOnboarding();
+  }
+  if (location.pathname === "/account/onboarding") {
+    navigate(me?.admin ? "/admin" : "/account/sessions");
+    return;
+  }
   const pathname = location.pathname;
   if (pathname === "/admin") return viewAdminConnections();
   if (pathname === "/admin/connections/new") return viewConnectionForm("create");

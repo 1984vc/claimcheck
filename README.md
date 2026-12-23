@@ -264,10 +264,18 @@ domain policy). The Go vault verifies the `Cf-Access-Jwt-Assertion` header on
 every human route (signature, issuer, audience, expiry, and `iat`) and fails
 closed when Access is not configured.
 
-`/admin` also requires an identity on the separate `ADMIN_EMAILS` / `ADMIN_SUBS`
-allowlist. Sensitive admin writes and passkey enrollment/removal require a
-recent Access sign-in (within 15 minutes), with styled reauth and logout pages.
-A connection can optionally require a fresh passkey assertion at approval time.
+Configured admins (`ADMIN_EMAILS` / `ADMIN_SUBS`) are bootstrapped on first
+login; everyone else must be invited by an admin from People & Access (no invite
+email is sent). An invited user's first Access login starts onboarding, where
+they can add one or more passkeys without an existing-passkey check. Finishing
+onboarding requires at least one passkey and activates the account; only active
+users can be added to groups or granted connection access.
+
+Sensitive admin writes require a recent Access sign-in (within 15 minutes), with
+styled reauth and logout pages. Once a user is active, adding or removing a
+passkey requires authenticating with an existing passkey first; that step-up
+verification is valid for 5 minutes. A connection can optionally require a fresh
+passkey assertion at approval time.
 
 ### HTTP and SQL relay
 

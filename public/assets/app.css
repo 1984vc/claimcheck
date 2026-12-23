@@ -758,7 +758,9 @@ p {
 }
 
 .risk-write,
-.status-pending {
+.status-pending,
+.status-invited,
+.status-onboarding {
   background: var(--amber-soft);
   border-color: var(--amber-border);
   color: #fcd34d;

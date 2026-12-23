@@ -215,7 +215,10 @@ type IdentityLike struct {
 	Name  string
 }
 
-func (s *Store) EnsureUser(ctx context.Context, identity IdentityLike) (string, error) {
+// EnsureUser records a human login. Unknown users are only created when
+// allowCreate is true (bootstrap admins); otherwise "not_invited" is returned.
+// The first login for an invited user moves them into onboarding.
+func (s *Store) EnsureUser(ctx context.Context, identity IdentityLike, allowCreate bool) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -223,9 +226,12 @@ func (s *Store) EnsureUser(ctx context.Context, identity IdentityLike) (string, 
 	defer tx.Rollback(ctx)
 	now := time.Now().UnixMilli()
 	var id, email, status string
-	err = tx.QueryRow(ctx, `SELECT id, email, status FROM users WHERE id = $1`, identity.Sub).Scan(&id, &email, &status)
+	err = tx.QueryRow(ctx, `SELECT id, email, status FROM users WHERE id = $1 FOR UPDATE`, identity.Sub).Scan(&id, &email, &status)
 	if err == nil {
-		if _, err := tx.Exec(ctx, `UPDATE users SET email = $1, name = $2, last_login_at = $3 WHERE id = $4`, identity.Email, identity.Name, now, identity.Sub); err != nil {
+		if status == "invited" {
+			status = "onboarding"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET email = $1, name = $2, last_login_at = $3, status = $4 WHERE id = $5`, identity.Email, identity.Name, now, status, identity.Sub); err != nil {
 			return "", err
 		}
 		return status, tx.Commit(ctx)
@@ -233,10 +239,13 @@ func (s *Store) EnsureUser(ctx context.Context, identity IdentityLike) (string, 
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	err = tx.QueryRow(ctx, `SELECT id, email, status FROM users WHERE email = $1`, identity.Email).Scan(&id, &email, &status)
+	err = tx.QueryRow(ctx, `SELECT id, email, status FROM users WHERE email = $1 FOR UPDATE`, identity.Email).Scan(&id, &email, &status)
 	if err == nil {
 		oldID := id
-		if _, err := tx.Exec(ctx, `UPDATE users SET id = $1, name = $2, last_login_at = $3 WHERE id = $4`, identity.Sub, identity.Name, now, oldID); err != nil {
+		if status == "invited" {
+			status = "onboarding"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET id = $1, name = $2, last_login_at = $3, status = $4 WHERE id = $5`, identity.Sub, identity.Name, now, status, oldID); err != nil {
 			return "", err
 		}
 		// FKs on group_members, user_passkeys, agent_tokens use ON UPDATE CASCADE.
@@ -254,11 +263,14 @@ func (s *Store) EnsureUser(ctx context.Context, identity IdentityLike) (string, 
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO users (id, email, name, status, created_at, last_login_at) VALUES ($1,$2,$3,'active',$4,$5)`,
+	if !allowCreate {
+		return "not_invited", nil
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO users (id, email, name, status, created_at, last_login_at) VALUES ($1,$2,$3,'onboarding',$4,$5)`,
 		identity.Sub, identity.Email, identity.Name, now, now); err != nil {
 		return "", err
 	}
-	return "active", tx.Commit(ctx)
+	return "onboarding", tx.Commit(ctx)
 }
 
 func (s *Store) GetUserStatus(ctx context.Context, userID string) (string, error) {
@@ -268,6 +280,126 @@ func (s *Store) GetUserStatus(ctx context.Context, userID string) (string, error
 		return "", nil
 	}
 	return status, err
+}
+
+type AccountState struct {
+	Status            string
+	PasskeyCount      int
+	PasskeyVerifiedAt int64
+}
+
+func (s *Store) GetAccountState(ctx context.Context, userID string) (*AccountState, error) {
+	var st AccountState
+	err := s.pool.QueryRow(ctx, `SELECT status, passkey_verified_at,
+		(SELECT COUNT(*) FROM user_passkeys p WHERE p.user_id = users.id)
+		FROM users WHERE id = $1`, userID).Scan(&st.Status, &st.PasskeyVerifiedAt, &st.PasskeyCount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func (s *Store) MarkPasskeyVerified(ctx context.Context, userID string, at int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET passkey_verified_at = $1 WHERE id = $2`, at, userID)
+	return err
+}
+
+func (s *Store) InviteUser(ctx context.Context, actor IdentityLike, email, name string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	id := "invite-" + NewUUID()
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(ctx, `INSERT INTO users (id, email, name, status, created_at, last_login_at) VALUES ($1,$2,$3,'invited',$4,0)`,
+		id, email, name, now); err != nil {
+		if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code == "23505" {
+			return "", Err("A user with that email already exists.", 409)
+		}
+		return "", err
+	}
+	if err := s.auditTx(ctx, tx, AuditInput{
+		ActorSub: actor.Sub, ActorEmail: actor.Email, Action: "user.invited",
+		TargetType: "user", TargetID: id, Detail: map[string]any{"email": email, "name": name},
+	}); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Store) CancelInvite(ctx context.Context, actor IdentityLike, userID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Err("User not found.", 404)
+	}
+	if err != nil {
+		return err
+	}
+	if status != "invited" {
+		return Err("Only pending invitations can be cancelled.", 409)
+	}
+	if err := s.auditTx(ctx, tx, AuditInput{
+		ActorSub: actor.Sub, ActorEmail: actor.Email, Action: "user.invite_cancelled",
+		TargetType: "user", TargetID: userID, Detail: map[string]any{},
+	}); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) CompleteOnboarding(ctx context.Context, actor IdentityLike, userID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Err("User not found.", 404)
+	}
+	if err != nil {
+		return err
+	}
+	if status == "active" {
+		return tx.Commit(ctx)
+	}
+	if status != "onboarding" {
+		return Err("Your account is not in onboarding.", 409)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM user_passkeys WHERE user_id = $1`, userID).Scan(&count); err != nil {
+		return err
+	}
+	if count < 1 {
+		return Err("Add at least one passkey before finishing onboarding.", 409)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users SET status = 'active' WHERE id = $1`, userID); err != nil {
+		return err
+	}
+	if err := s.auditTx(ctx, tx, AuditInput{
+		ActorSub: actor.Sub, ActorEmail: actor.Email, Action: "user.onboarded",
+		TargetType: "user", TargetID: userID, Detail: map[string]any{"passkeys": count},
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) EffectivePermissions(ctx context.Context, userID string) (map[string]bool, error) {
@@ -352,10 +484,11 @@ func (s *Store) CheckRateLimit(ctx context.Context, key string, limit, windowSec
 }
 
 type UserRow struct {
-	ID     string `json:"id"`
-	Email  string `json:"email"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	LastLoginAt int64  `json:"lastLoginAt"`
 }
 
 type GroupRow struct {
@@ -384,7 +517,7 @@ type PermissionRow struct {
 }
 
 func (s *Store) ListUsers(ctx context.Context) ([]UserRow, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, email, name, status FROM users ORDER BY lower(email)`)
+	rows, err := s.pool.Query(ctx, `SELECT id, email, name, status, last_login_at FROM users ORDER BY lower(email)`)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +525,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]UserRow, error) {
 	out := []UserRow{}
 	for rows.Next() {
 		var u UserRow
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Status); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Status, &u.LastLoginAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -517,13 +650,16 @@ func (s *Store) AddGroupMember(ctx context.Context, actor IdentityLike, groupID,
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var userID, userEmail string
-	err = tx.QueryRow(ctx, `SELECT id, email FROM users WHERE email = $1`, email).Scan(&userID, &userEmail)
+	var userID, userEmail, userStatus string
+	err = tx.QueryRow(ctx, `SELECT id, email, status FROM users WHERE email = $1`, email).Scan(&userID, &userEmail, &userStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Err("That person must sign in to the vault through Cloudflare Access once before being added to a group.", 400)
+		return Err("That person must be invited and finish onboarding before being added to a group.", 400)
 	}
 	if err != nil {
 		return err
+	}
+	if userStatus != "active" {
+		return Err("That person must finish onboarding and add a passkey before being added to a group.", 400)
 	}
 	var groupExists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM groups WHERE id = $1)`, groupID).Scan(&groupExists); err != nil {
@@ -615,12 +751,28 @@ func (s *Store) SetUserStatus(ctx context.Context, actor IdentityLike, userID, s
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `UPDATE users SET status = $1 WHERE id = $2`, status, userID)
+	var current string
+	err = tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Err("User not found.", 404)
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return Err("User not found.", 404)
+	if current == "invited" && status == "suspended" {
+		return Err("Cancel the invitation instead of suspending an invited user.", 400)
+	}
+	if current == "invited" {
+		return Err("Invited users activate by signing in and onboarding.", 400)
+	}
+	if status == "suspended" {
+		if _, err := tx.Exec(ctx, `UPDATE users SET status = $1, passkey_verified_at = 0 WHERE id = $2`, status, userID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `UPDATE users SET status = $1 WHERE id = $2`, status, userID); err != nil {
+			return err
+		}
 	}
 	if err := s.auditTx(ctx, tx, AuditInput{ActorSub: actor.Sub, ActorEmail: actor.Email, Action: "user.status_changed", TargetType: "user", TargetID: userID, Detail: map[string]any{"status": status}}); err != nil {
 		return err
@@ -634,17 +786,24 @@ func (s *Store) ResetUserPasskeys(ctx context.Context, actor IdentityLike, userI
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)`, userID).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Err("User not found.", 404)
+	}
+	if err != nil {
+		return err
 	}
 	if err := s.auditTx(ctx, tx, AuditInput{ActorSub: actor.Sub, ActorEmail: actor.Email, Action: "user.passkeys_reset", TargetType: "user", TargetID: userID}); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM user_passkeys WHERE user_id = $1`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM passkey_challenges WHERE user_id = $1`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users SET status = CASE WHEN status = 'active' THEN 'onboarding' ELSE status END, passkey_verified_at = 0 WHERE id = $1`, userID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

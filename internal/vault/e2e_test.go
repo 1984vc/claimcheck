@@ -81,6 +81,9 @@ func TestEndToEndVaultFlowWithPostgres(t *testing.T) {
 		t.Fatalf("me response missing csrf: %s", meBody)
 	}
 	csrf = me.CSRF
+	if _, err := st.Pool().Exec(ctx, `UPDATE users SET status = 'active' WHERE email = $1`, "admin@example.com"); err != nil {
+		t.Fatal(err)
+	}
 	authHeaders := func(extra map[string]string) map[string]string {
 		h := map[string]string{"Origin": origin, "X-CSRF-Token": csrf}
 		for k, v := range extra {
@@ -177,6 +180,39 @@ func TestEndToEndVaultFlowWithPostgres(t *testing.T) {
 	doRequest(t, client, "GET", origin+"/api/admin/audit", nil, nil, 200)
 	doRequest(t, client, "GET", origin+"/api/account/sessions", nil, nil, 200)
 	doRequest(t, client, "GET", origin+"/api/account/passkeys", nil, nil, 200)
+
+	// Invite user, first login enters onboarding, then adding a passkey activates.
+	invitePayload, _ := json.Marshal(map[string]any{"email": "bob@example.com", "name": "Bob"})
+	doRequest(t, client, "POST", origin+"/api/admin/users/invite", invitePayload, authHeaders(nil), 201)
+	bobHeaders := func(extra map[string]string) map[string]string {
+		h := map[string]string{"Origin": origin, "X-CSRF-Token": csrf, "X-Dev-Email": "bob@example.com"}
+		for k, v := range extra {
+			h[k] = v
+		}
+		return h
+	}
+	bobMeBody := doRequest(t, client, "GET", origin+"/api/me", nil, map[string]string{"X-Dev-Email": "bob@example.com"}, 200)
+	var bobMe struct {
+		Status     string `json:"status"`
+		Onboarding bool   `json:"onboarding"`
+		CSRF       string `json:"csrf"`
+	}
+	if err := json.Unmarshal(bobMeBody, &bobMe); err != nil || bobMe.Status != "onboarding" || !bobMe.Onboarding || bobMe.CSRF == "" {
+		t.Fatalf("bob me response: %s", bobMeBody)
+	}
+	doRequest(t, client, "GET", origin+"/api/admin/connections", nil, map[string]string{"X-Dev-Email": "bob@example.com"}, 403)
+	grantBobPayload, _ := json.Marshal(map[string]any{"subject": "user:dev:bob@example.com", "resource": "github-read:read"})
+	doRequest(t, client, "POST", origin+"/api/admin/access", grantBobPayload, authHeaders(nil), 400)
+	doRequest(t, client, "POST", origin+"/api/account/onboarding/complete", []byte(`{}`), bobHeaders(nil), 409)
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO user_passkeys (id, user_id, credential_id, public_key_jwk, alg, sign_count, transports, name, aaguid, backed_up, created_at)
+		VALUES ('pk-bob', 'dev:bob@example.com', 'cred-bob', '{}', -7, 0, '[]', 'Test passkey', '', 0, $1)`, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	doRequest(t, client, "POST", origin+"/api/account/onboarding/complete", []byte(`{}`), bobHeaders(nil), 200)
+	// Active users need an existing-passkey step-up before adding another passkey.
+	doRequest(t, client, "POST", origin+"/api/account/passkeys/register", []byte(`{"challengeId":"dummy"}`), bobHeaders(nil), 403)
+	doRequest(t, client, "POST", origin+"/api/account/passkeys/pk-bob/delete", []byte(`{}`), bobHeaders(nil), 409)
+	doRequest(t, client, "POST", origin+"/api/admin/access", grantBobPayload, authHeaders(nil), 200)
 
 	// Request + approve.
 	reqPayload, _ := json.Marshal(map[string]any{

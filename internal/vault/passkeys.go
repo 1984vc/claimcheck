@@ -228,6 +228,9 @@ func (a *App) verifyManagePasskey(ctx context.Context, identity *shared.Identity
 	if err := a.store.UpdatePasskeyAfterAssertion(ctx, passkey.ID, verified.NewSignCount, verified.BackedUp, time.Now().UnixMilli()); err != nil {
 		return "", err
 	}
+	if err := a.store.MarkPasskeyVerified(ctx, identity.Sub, time.Now().UnixMilli()); err != nil {
+		return "", err
+	}
 	return passkey.ID, nil
 }
 
