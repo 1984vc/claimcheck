@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 )
 
 const (
@@ -41,17 +42,18 @@ const (
 )
 
 type Config struct {
-	VaultURL      string
-	RelayToken    string
-	Port          int
-	Host          string
-	RecheckMS     int
-	IdleMS        int
-	PingMS        int
-	PongMS        int
-	HandshakeMS   int
-	AuthTimeoutMS int
-	MaxTunnels    int
+	VaultURL       string
+	RelayToken     string
+	Port           int
+	Host           string
+	RecheckMS      int
+	IdleMS         int
+	PingMS         int
+	PongMS         int
+	HandshakeMS    int
+	AuthTimeoutMS  int
+	MaxTunnels     int
+	TrustedProxies []netip.Prefix
 }
 
 type AuthorizeInput struct {

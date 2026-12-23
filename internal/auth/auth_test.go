@@ -94,6 +94,24 @@ func TestVerifyAccessJWT(t *testing.T) {
 	}
 }
 
+func TestDevAuthRequiresExplicitOptIn(t *testing.T) {
+	req := httptest.NewRequest("GET", "http://localhost/", nil)
+	req.Header.Set("X-Dev-Email", "admin@example.com")
+	cfg := Config{Environment: "development"}
+	if id, err := Authenticate(req, cfg); err != nil || id != nil {
+		t.Fatalf("dev auth should be disabled without opt-in: id=%+v err=%v", id, err)
+	}
+	cfg.AllowInsecureDevAuth = true
+	id, err := Authenticate(req, cfg)
+	if err != nil || id == nil || id.Email != "admin@example.com" {
+		t.Fatalf("dev auth with opt-in failed: id=%+v err=%v", id, err)
+	}
+	cfg.Environment = "production"
+	if id, err := Authenticate(req, cfg); err != nil || id != nil {
+		t.Fatalf("dev auth must never enable in production: id=%+v err=%v", id, err)
+	}
+}
+
 func TestCSRF(t *testing.T) {
 	req := httptest.NewRequest("POST", "https://vault.example/api/x", nil)
 	req.Header.Set("Origin", "https://vault.example")

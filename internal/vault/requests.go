@@ -126,7 +126,7 @@ func parseNumberFloat(raw any) (float64, bool) {
 }
 
 func (a *App) createAccessRequest(ctx context.Context, r *http.Request, publicBaseURL string) (int, any, map[string]string) {
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if retry, err := a.store.CheckRateLimit(ctx, "request:ip:"+ip, 30, 60); err == nil && retry != nil {
 		return 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)}
 	} else if err != nil {
@@ -330,7 +330,7 @@ func (a *App) pollAccessRequest(ctx context.Context, r *http.Request, requestID 
 		return 401, map[string]any{"error": "invalid_poll_token"}, nil
 	}
 	pollToken := match[1]
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if retry, err := a.store.CheckRateLimit(ctx, "poll:"+requestID+":"+ip, 90, 60); err == nil && retry != nil {
 		return 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)}
 	}
@@ -343,7 +343,7 @@ func (a *App) pollAccessRequest(ctx context.Context, r *http.Request, requestID 
 }
 
 func (a *App) revokeSessionWithToken(ctx context.Context, r *http.Request) (int, any) {
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if retry, err := a.store.CheckRateLimit(ctx, "revoke:ip:"+ip, 120, 60); err == nil && retry != nil {
 		return 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}
 	}

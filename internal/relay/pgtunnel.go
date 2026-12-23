@@ -69,7 +69,7 @@ func parsePgTunnelPath(r *http.Request) (string, bool) {
 }
 
 func (h *TunnelHub) HandleHTTP(w http.ResponseWriter, r *http.Request) {
-	if !h.limiter.Allow("ws:ip:"+relayClientIP(r), 30, time.Minute) {
+	if !h.limiter.Allow("ws:ip:"+relayClientIP(r, h.cfg.TrustedProxies), 30, time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
 		return
 	}

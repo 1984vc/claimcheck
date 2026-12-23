@@ -39,6 +39,23 @@ func cleanLabel(raw any) string {
 	return out
 }
 
+const loginCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+// loginCode returns a glanceable 8-character confirmation code (XXXX-XXXX)
+// shown by the agent and on the browser approval card. It is never placed in
+// the login URL.
+func loginCode() string {
+	b := shared.RandomBytes(8)
+	out := make([]byte, 0, 9)
+	for i, v := range b {
+		if i == 4 {
+			out = append(out, '-')
+		}
+		out = append(out, loginCodeAlphabet[int(v)%len(loginCodeAlphabet)])
+	}
+	return string(out)
+}
+
 func (a *App) verifyAgentToken(ctx context.Context, r *http.Request) (*store.VerifiedAgentToken, error) {
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	rawToken := ""
@@ -57,7 +74,7 @@ func (a *App) verifyAgentToken(ctx context.Context, r *http.Request) (*store.Ver
 }
 
 func (a *App) createAgentLogin(ctx context.Context, r *http.Request, publicBaseURL string) (int, any, map[string]string) {
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if retry, err := a.store.CheckRateLimit(ctx, "login:ip:"+ip, 30, 60); err == nil && retry != nil {
 		return 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)}
 	}
@@ -83,10 +100,11 @@ func (a *App) createAgentLogin(ctx context.Context, r *http.Request, publicBaseU
 		ttlDays = v
 	}
 	loginID := store.NewUUID()
+	code := loginCode()
 	pollToken := shared.RandomToken(32)
 	now := time.Now().UnixMilli()
 	expiresAt := now + 10*60*1000
-	if err := a.store.CreateAgentLogin(ctx, loginID, label, ip, shared.SHA256Base64URL(pollToken), ttlDays, now, expiresAt); err != nil {
+	if err := a.store.CreateAgentLogin(ctx, loginID, label, ip, code, shared.SHA256Base64URL(pollToken), ttlDays, now, expiresAt); err != nil {
 		log.Printf("[agent-login] create failed: %s", shared.SanitizeErrorMessage(err))
 		return 503, map[string]any{"error": "service_unavailable"}, nil
 	}
@@ -99,6 +117,7 @@ func (a *App) createAgentLogin(ctx context.Context, r *http.Request, publicBaseU
 		"loginUrl":  base + "/account/login/" + loginID,
 		"pollUrl":   base + "/v1/login/" + loginID,
 		"pollToken": pollToken,
+		"code":      code,
 		"ttlDays":   ttlDays,
 		"expiresAt": expiresAt,
 	}, nil
@@ -113,7 +132,7 @@ func (a *App) pollAgentLogin(ctx context.Context, r *http.Request, loginID strin
 		return 401, map[string]any{"error": "invalid_poll_token"}, nil
 	}
 	pollToken := match[1]
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if retry, err := a.store.CheckRateLimit(ctx, "login-poll:"+loginID+":"+ip, 90, 60); err == nil && retry != nil {
 		return 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)}
 	}
@@ -183,7 +202,7 @@ func (a *App) pollAgentLogin(ctx context.Context, r *http.Request, loginID strin
 var errNotObject = errors.New("not an object")
 
 func (a *App) whoami(ctx context.Context, r *http.Request) (int, any, map[string]string) {
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if retry, err := a.store.CheckRateLimit(ctx, "whoami:ip:"+ip, 120, 60); err == nil && retry != nil {
 		return 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)}
 	}
@@ -224,7 +243,7 @@ func (a *App) whoami(ctx context.Context, r *http.Request) (int, any, map[string
 }
 
 func (a *App) catalogResponse(ctx context.Context, r *http.Request) (int, any, map[string]string) {
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if retry, err := a.store.CheckRateLimit(ctx, "catalog:ip:"+ip, 120, 60); err == nil && retry != nil {
 		return 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)}
 	}

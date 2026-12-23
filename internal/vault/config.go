@@ -1,8 +1,8 @@
 package vault
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -30,9 +30,20 @@ type Config struct {
 	DeliveryTTLSeconds   int
 	DefaultTTLSeconds    int
 	DevAuthEmail         string
+	TrustedProxies       []netip.Prefix
+	AllowInsecureDevAuth bool
 }
 
 func envString(name string) string { return strings.TrimSpace(os.Getenv(name)) }
+
+func envBool(name string) bool {
+	switch strings.ToLower(envString(name)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
 
 func envInt(name string, fallback int) int {
 	raw := envString(name)
@@ -65,6 +76,8 @@ func LoadConfig() Config {
 		DeliveryTTLSeconds:   clamp(envInt("DELIVERY_TTL_SECONDS", 120), 30, 900),
 		DefaultTTLSeconds:    clamp(envInt("DEFAULT_TTL_SECONDS", 300), 10, 3600),
 		DevAuthEmail:         envString("DEV_AUTH_EMAIL"),
+		TrustedProxies:       shared.ParseTrustedProxies(envString("TRUSTED_PROXIES")),
+		AllowInsecureDevAuth: envBool("ALLOW_INSECURE_DEV_AUTH"),
 	}
 }
 
@@ -80,12 +93,13 @@ func clamp(v, min, max int) int {
 
 func (c Config) AuthConfig() auth.Config {
 	return auth.Config{
-		AccessTeamDomain: c.AccessTeamDomain,
-		AccessAud:        c.AccessAud,
-		Environment:      c.Environment,
-		DevAuthEmail:     c.DevAuthEmail,
-		AdminEmails:      c.AdminEmails,
-		AdminSubs:        c.AdminSubs,
+		AccessTeamDomain:     c.AccessTeamDomain,
+		AccessAud:            c.AccessAud,
+		Environment:          c.Environment,
+		DevAuthEmail:         c.DevAuthEmail,
+		AdminEmails:          c.AdminEmails,
+		AdminSubs:            c.AdminSubs,
+		AllowInsecureDevAuth: c.AllowInsecureDevAuth,
 	}
 }
 
@@ -141,8 +155,14 @@ func requestOrigin(r *http.Request, cfg Config) string {
 			return u.Scheme + "://" + u.Host
 		}
 	}
-	proto := strings.ToLower(strings.TrimSpace(firstCSV(r.Header.Get("X-Forwarded-Proto"))))
-	if proto != "https" && proto != "http" {
+	proto := ""
+	if shared.IsTrustedProxy(r, cfg.TrustedProxies) {
+		candidate := strings.ToLower(strings.TrimSpace(firstCSV(r.Header.Get("X-Forwarded-Proto"))))
+		if candidate == "https" || candidate == "http" {
+			proto = candidate
+		}
+	}
+	if proto == "" {
 		if r.TLS != nil {
 			proto = "https"
 		} else if strings.HasPrefix(cfg.VaultPublicURL, "https://") && strings.HasSuffix(strings.ToLower(r.Host), strings.ToLower(mustHost(cfg.VaultPublicURL))) {
@@ -151,7 +171,10 @@ func requestOrigin(r *http.Request, cfg Config) string {
 			proto = "http"
 		}
 	}
-	host := strings.TrimSpace(r.Host)
+	host := strings.TrimSpace(cfg.VaultPublicHost)
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
 	if host == "" {
 		host = mustHost(cfg.VaultPublicURL)
 	}
@@ -181,21 +204,8 @@ func (c Config) PublicURLs(r *http.Request) (vaultURL, relayURL string) {
 	return vaultURL, relayURL
 }
 
-func clientIP(r *http.Request) string {
-	if ip := strings.TrimSpace(r.Header.Get("Cf-Connecting-IP")); ip != "" {
-		return ip
-	}
-	if forwarded := strings.TrimSpace(firstCSV(r.Header.Get("X-Forwarded-For"))); forwarded != "" {
-		return forwarded
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
-	}
-	if r.RemoteAddr != "" {
-		return r.RemoteAddr
-	}
-	return "unknown"
+func (a *App) clientIP(r *http.Request) string {
+	return shared.ClientIP(r, a.cfg.TrustedProxies)
 }
 
 func writeDenied(w http.ResponseWriter, reason string, status int) {

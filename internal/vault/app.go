@@ -139,6 +139,7 @@ func (a *App) registerRoutes() {
 	m.HandleFunc("POST /api/account/sessions/{id}/revoke", a.handleAccountRevokeSession)
 	m.HandleFunc("POST /api/account/agent-tokens/{id}/revoke", a.handleAccountRevokeAgentToken)
 	m.HandleFunc("GET /api/account/login/{id}", a.handleAccountLoginGet)
+	m.HandleFunc("POST /api/account/login/{id}/passkey/options", a.handleAccountLoginPasskeyOptions)
 	m.HandleFunc("POST /api/account/login/{id}", a.handleAccountLoginPost)
 	m.HandleFunc("POST /api/account/onboarding/complete", a.handleAccountOnboardingComplete)
 	m.HandleFunc("GET /api/account/passkeys", a.handleAccountPasskeys)
@@ -360,7 +361,7 @@ func (a *App) handleRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleRelayAuthorize(w http.ResponseWriter, r *http.Request) {
-	if retry, err := a.store.CheckRateLimit(r.Context(), "relay-authorize:ip:"+clientIP(r), 1200, 60); err == nil && retry != nil {
+	if retry, err := a.store.CheckRateLimit(r.Context(), "relay-authorize:ip:"+a.clientIP(r), 1200, 60); err == nil && retry != nil {
 		shared.WriteJSONHeaders(w, 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)})
 		return
 	}

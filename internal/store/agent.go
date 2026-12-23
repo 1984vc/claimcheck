@@ -14,6 +14,7 @@ type AgentLoginRow struct {
 	ID                string  `json:"id"`
 	Label             string  `json:"label"`
 	RequesterIP       string  `json:"requesterIp"`
+	Code              string  `json:"code"`
 	PollTokenHash     string  `json:"pollTokenHash"`
 	TtlDays           int     `json:"ttlDays"`
 	Status            string  `json:"status"`
@@ -46,9 +47,9 @@ type VerifiedAgentToken struct {
 	LastUsedAt *int64
 }
 
-func (s *Store) CreateAgentLogin(ctx context.Context, id, label, ip, pollHash string, ttlDays int, now, expiresAt int64) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO agent_login_requests (id, label, requester_ip, poll_token_hash, ttl_days, status, created_at, expires_at)
-		VALUES ($1,$2,$3,$4,$5,'pending',$6,$7)`, id, label, ip, pollHash, ttlDays, now, expiresAt)
+func (s *Store) CreateAgentLogin(ctx context.Context, id, label, ip, code, pollHash string, ttlDays int, now, expiresAt int64) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO agent_login_requests (id, label, requester_ip, code, poll_token_hash, ttl_days, status, created_at, expires_at)
+		VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8)`, id, label, ip, code, pollHash, ttlDays, now, expiresAt)
 	return err
 }
 
@@ -58,9 +59,9 @@ func (s *Store) PruneAgentLogins(ctx context.Context, before int64) {
 
 func (s *Store) GetAgentLogin(ctx context.Context, id string) (*AgentLoginRow, error) {
 	var r AgentLoginRow
-	err := s.pool.QueryRow(ctx, `SELECT id, label, requester_ip, poll_token_hash, ttl_days, status, user_id, email, created_at, expires_at, approved_at, delivery_expires_at, delivered_at
+	err := s.pool.QueryRow(ctx, `SELECT id, label, requester_ip, code, poll_token_hash, ttl_days, status, user_id, email, created_at, expires_at, approved_at, delivery_expires_at, delivered_at
 		FROM agent_login_requests WHERE id=$1`, id).
-		Scan(&r.ID, &r.Label, &r.RequesterIP, &r.PollTokenHash, &r.TtlDays, &r.Status, &r.UserID, &r.Email, &r.CreatedAt, &r.ExpiresAt, &r.ApprovedAt, &r.DeliveryExpiresAt, &r.DeliveredAt)
+		Scan(&r.ID, &r.Label, &r.RequesterIP, &r.Code, &r.PollTokenHash, &r.TtlDays, &r.Status, &r.UserID, &r.Email, &r.CreatedAt, &r.ExpiresAt, &r.ApprovedAt, &r.DeliveryExpiresAt, &r.DeliveredAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -102,9 +103,9 @@ func (s *Store) ClaimAgentLoginDelivery(ctx context.Context, id string) (row *Ag
 	}
 	defer tx.Rollback(ctx)
 	var r AgentLoginRow
-	scanErr := tx.QueryRow(ctx, `SELECT id, label, requester_ip, poll_token_hash, ttl_days, status, user_id, email, created_at, expires_at, approved_at, delivery_expires_at, delivered_at
+	scanErr := tx.QueryRow(ctx, `SELECT id, label, requester_ip, code, poll_token_hash, ttl_days, status, user_id, email, created_at, expires_at, approved_at, delivery_expires_at, delivered_at
 		FROM agent_login_requests WHERE id=$1 FOR UPDATE`, id).
-		Scan(&r.ID, &r.Label, &r.RequesterIP, &r.PollTokenHash, &r.TtlDays, &r.Status, &r.UserID, &r.Email, &r.CreatedAt, &r.ExpiresAt, &r.ApprovedAt, &r.DeliveryExpiresAt, &r.DeliveredAt)
+		Scan(&r.ID, &r.Label, &r.RequesterIP, &r.Code, &r.PollTokenHash, &r.TtlDays, &r.Status, &r.UserID, &r.Email, &r.CreatedAt, &r.ExpiresAt, &r.ApprovedAt, &r.DeliveryExpiresAt, &r.DeliveredAt)
 	if errors.Is(scanErr, pgx.ErrNoRows) {
 		return nil, "", "", 0, false, nil
 	}

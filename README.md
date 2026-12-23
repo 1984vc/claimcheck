@@ -117,8 +117,10 @@ export DATABASE_URL="postgres://localhost/claimcheck?sslmode=disable"
 # Generate a local record key, then export the JSON value.
 export VAULT_KEY_CURRENT="$(go run ./cmd/claimcheck keygen --id kYYYYMMDD)"
 
-# Local development auth (ignored outside development/test).
+# Local development auth (ignored outside development/test; requires the
+# explicit opt-in flag so it is never enabled by accident).
 export ENVIRONMENT=development
+export ALLOW_INSECURE_DEV_AUTH=1
 export DEV_AUTH_EMAIL=admin@example.com
 export ADMIN_EMAILS=admin@example.com
 export VAULT_PUBLIC_URL=http://localhost:8080
@@ -144,8 +146,9 @@ npm run typecheck
 
 > [!NOTE]
 > Local development and tests accept `DEV_AUTH_EMAIL` or the `X-Dev-Email`
-> request header instead of a Cloudflare Access JWT. That fallback is rejected
-> when `ENVIRONMENT=production`.
+> request header instead of a Cloudflare Access JWT, but only when
+> `ENVIRONMENT=development` (or `test`) **and** `ALLOW_INSECURE_DEV_AUTH=1` are
+> both set. That fallback is rejected when `ENVIRONMENT=production`.
 
 ## How it works
 
@@ -553,7 +556,9 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `CLOUDFLARE_TUNNEL_TOKEN` | When set on the `vault` role, starts and supervises `cloudflared` in the container. |
 | `CLOUDFLARED_PATH` / `DISABLE_TUNNEL` | Optional tunnel binary override / local disable flag. |
 | `PENDING_TTL_SECONDS` / `DELIVERY_TTL_SECONDS` / `DEFAULT_TTL_SECONDS` | Approval, one-time delivery, and default grant TTLs. |
-| `DEV_AUTH_EMAIL` | Local development/test only; ignored in production. |
+| `ALLOW_INSECURE_DEV_AUTH` | Required opt-in (`1`) for local development/test auth; ignored in production. |
+| `DEV_AUTH_EMAIL` | Default development/test identity; requires `ALLOW_INSECURE_DEV_AUTH=1`; ignored in production. |
+| `TRUSTED_PROXIES` | Comma-separated IPs/CIDRs whose `Fly-Client-IP`, `Cf-Connecting-IP`, `X-Forwarded-For`, and `X-Forwarded-Proto` headers are trusted. Empty by default (use the transport peer address). |
 | `VAULT_URL` / `VAULT_RELAY_TOKEN` | Relay-only settings for the vault authorize backend and per-relay secret. |
 | `PORT` / `HOST` | Listen address; defaults to `8080` / `127.0.0.1` for the vault role and `0.0.0.0` for relay/combined. |
 | `PG_TUNNEL_*` | Relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`, `AUTH_MS`). |

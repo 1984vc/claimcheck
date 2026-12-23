@@ -1,12 +1,15 @@
 package relay
 
 import (
-	"net"
 	"net/http"
-	"strings"
+	"net/netip"
 	"sync"
 	"time"
+
+	"claimcheck/internal/shared"
 )
+
+const maxRateLimitBuckets = 20_000
 
 type rateLimiter struct {
 	mu      sync.Mutex
@@ -31,10 +34,21 @@ func (l *rateLimiter) Allow(key string, limit int, window time.Duration) bool {
 	start := (now.UnixNano() / windowNanos) * windowNanos
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.buckets) > 20_000 {
+	if len(l.buckets) >= maxRateLimitBuckets {
 		for k, b := range l.buckets {
 			if b.windowStart != start {
 				delete(l.buckets, k)
+			}
+		}
+		if _, exists := l.buckets[key]; !exists && len(l.buckets) >= maxRateLimitBuckets {
+			// Still saturated by keys in the current window: evict part of the
+			// table so memory stays bounded even under high key cardinality.
+			target := maxRateLimitBuckets / 2
+			for k := range l.buckets {
+				delete(l.buckets, k)
+				if len(l.buckets) <= target {
+					break
+				}
 			}
 		}
 	}
@@ -47,23 +61,6 @@ func (l *rateLimiter) Allow(key string, limit int, window time.Duration) bool {
 	return b.count <= limit
 }
 
-func relayClientIP(r *http.Request) string {
-	if ip := strings.TrimSpace(r.Header.Get("Fly-Client-IP")); ip != "" {
-		return ip
-	}
-	if ip := strings.TrimSpace(r.Header.Get("Cf-Connecting-IP")); ip != "" {
-		return ip
-	}
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-		if idx := strings.IndexByte(forwarded, ','); idx >= 0 {
-			forwarded = strings.TrimSpace(forwarded[:idx])
-		}
-		if forwarded != "" {
-			return forwarded
-		}
-	}
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
+func relayClientIP(r *http.Request, trusted []netip.Prefix) string {
+	return shared.ClientIP(r, trusted)
 }

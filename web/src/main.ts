@@ -1319,24 +1319,47 @@ async function viewAgentLogin(id: string): Promise<void> {
     setApp(layout("Agent login", `<section class="card"><div class="approve-header"><span class="approve-icon">${ICONS.key}</span><div><h1>Agent login request</h1><p class="page-subtitle">Status: ${statusBadge(login.status)}</p></div></div><div class="actions"><a class="button" href="/account/sessions">Your Sessions &amp; Agents</a></div></section>`, "/account/sessions", true));
     return;
   }
+  const ipWarning =
+    login.ipMatches === false
+      ? `<div class="alert warn"><strong>Different network address.</strong> This login request came from <span class="mono">${esc(login.requesterIp)}</span>, not this browser's network address. Only authorize it if you started this login from your own agent.</div>`
+      : "";
+  const codeFact = login.code ? `<div><dt>Verification code</dt><dd class="mono">${esc(login.code)}</dd></div>` : "";
   const content = `<section class="card card-accent">
     <div class="approve-header"><span class="approve-icon">${ICONS.key}</span><div><h1>Authorize agent login</h1><p class="page-subtitle">Signing in <strong>${esc(login.label)}</strong> as <strong>${esc(me!.identity.email)}</strong>.</p></div></div>
     <div id="login-error" class="alert danger" hidden></div>
+    ${ipWarning}
     <dl class="facts facts-approval">
       <div class="facts-wide"><dt>Agent</dt><dd>${esc(login.label)} <span class="subtle mono">· ${esc(login.requesterIp)}</span></dd></div>
+      ${codeFact}
       <div><dt>Token lifetime</dt><dd>${login.ttlDays} day${login.ttlDays === 1 ? "" : "s"}</dd></div>
       <div><dt>Scope</dt><dd><span class="badge risk-read">catalog read-only</span></dd></div>
     </dl>
     <p class="muted">This issues a catalog discovery token (<span class="mono">va_...</span>) that lets this agent list connections you are permitted to use. It <strong>cannot</strong> access secrets or call the relay — every credential request still requires your explicit approval.</p>
+    <p class="muted">Confirm the verification code matches the one shown by your agent, then approve with your passkey (biometric, screen lock, or security key).</p>
     <div class="actions approve-actions">
-      <button class="button primary" id="login-approve" type="button">Authorize agent</button>
+      <button class="button primary" id="login-approve" type="button">${ICONS.key}<span>Authorize with passkey</span></button>
       <button class="button danger" id="login-deny" type="button">Deny</button>
     </div>
   </section>`;
   setApp(layout("Authorize agent login", content, "/account/sessions", true));
   const submit = async (action: "approve" | "deny") => {
     try {
-      const result = await api(`/api/account/login/${encodeURIComponent(id)}`, { method: "POST", body: { action } });
+      let body: Record<string, unknown> = { action };
+      if (action === "approve") {
+        if (!window.PublicKeyCredential || !navigator.credentials) throw new Error("This browser does not support passkeys (WebAuthn)");
+        const options = await api(`/api/account/login/${encodeURIComponent(id)}/passkey/options`, { method: "POST", body: {} });
+        const assertion = await collectAssertion(options);
+        body = {
+          action,
+          passkeyChallengeId: assertion.challengeId,
+          passkeyId: assertion.credentialId,
+          passkeyClientDataJSON: assertion.clientDataJSON,
+          passkeyAuthenticatorData: assertion.authenticatorData,
+          passkeySignature: assertion.signature,
+          passkeyUserHandle: assertion.userHandle,
+        };
+      }
+      const result = await api(`/api/account/login/${encodeURIComponent(id)}`, { method: "POST", body });
       setApp(layout(result.title, messagePage(result.title, result.message, action === "approve" ? "success" : "warn"), "/account/sessions", true));
     } catch (error) {
       const box = document.getElementById("login-error");

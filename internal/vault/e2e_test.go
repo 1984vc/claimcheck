@@ -3,6 +3,11 @@ package vault
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -63,6 +68,7 @@ func TestEndToEndVaultFlowWithPostgres(t *testing.T) {
 		DeliveryTTLSeconds:   120,
 		DefaultTTLSeconds:    300,
 		BlockedUpstreamHosts: "blocked.example",
+		AllowInsecureDevAuth: true,
 	}
 	app := NewApp(cfg, st, nil)
 	app.Start(ctx)
@@ -81,9 +87,6 @@ func TestEndToEndVaultFlowWithPostgres(t *testing.T) {
 		t.Fatalf("me response missing csrf: %s", meBody)
 	}
 	csrf = me.CSRF
-	if _, err := st.Pool().Exec(ctx, `UPDATE users SET status = 'active' WHERE email = $1`, "admin@example.com"); err != nil {
-		t.Fatal(err)
-	}
 	authHeaders := func(extra map[string]string) map[string]string {
 		h := map[string]string{"Origin": origin, "X-CSRF-Token": csrf}
 		for k, v := range extra {
@@ -91,6 +94,18 @@ func TestEndToEndVaultFlowWithPostgres(t *testing.T) {
 		}
 		return h
 	}
+	// Onboarding-status bootstrap admin is refused on admin mutations until a
+	// passkey is registered and onboarding is completed.
+	onboardingDenied := doRequest(t, client, "GET", origin+"/api/admin/connections", nil, nil, 403)
+	assertErrorCode(t, onboardingDenied, "onboarding_required")
+	doRequest(t, client, "POST", origin+"/api/account/onboarding/complete", []byte(`{}`), authHeaders(nil), 409)
+	// Uninvited identities are rejected without a token/header fallback bypass.
+	notInvited := doRequest(t, client, "GET", origin+"/api/me", nil, map[string]string{"X-Dev-Email": "stranger@example.com"}, 403)
+	assertErrorCode(t, notInvited, "not_invited")
+	if _, err := st.Pool().Exec(ctx, `UPDATE users SET status = 'active' WHERE email = $1`, "admin@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	adminKey, adminCredID := seedTestPasskey(t, st, "dev:admin@example.com", "cred-admin")
 
 	sealKeyBody := doRequest(t, client, "GET", origin+"/api/admin/seal-key", nil, nil, 200)
 	var sealKey struct {
@@ -144,13 +159,31 @@ func TestEndToEndVaultFlowWithPostgres(t *testing.T) {
 		LoginID   string `json:"loginId"`
 		PollToken string `json:"pollToken"`
 		LoginURL  string `json:"loginUrl"`
+		Code      string `json:"code"`
 	}
 	if err := json.Unmarshal(loginBody, &loginResp); err != nil || loginResp.LoginID == "" {
 		t.Fatalf("login response: %s", loginBody)
 	}
+	if loginResp.Code == "" || strings.Contains(loginResp.LoginURL, loginResp.Code) {
+		t.Fatalf("login response missing out-of-band verification code: %s", loginBody)
+	}
+	loginInfoBody := doRequest(t, client, "GET", origin+"/api/account/login/"+loginResp.LoginID, nil, nil, 200)
+	var loginInfo struct {
+		Login struct {
+			Code      string `json:"code"`
+			IPMatches bool   `json:"ipMatches"`
+		} `json:"login"`
+	}
+	if err := json.Unmarshal(loginInfoBody, &loginInfo); err != nil || loginInfo.Login.Code != loginResp.Code || !loginInfo.Login.IPMatches {
+		t.Fatalf("login info: %s", loginInfoBody)
+	}
 	pollLogin := doRequest(t, client, "GET", origin+"/v1/login/"+loginResp.LoginID, nil, map[string]string{"Authorization": "Bearer " + loginResp.PollToken}, 202)
 	_ = pollLogin
-	approveLoginPayload, _ := json.Marshal(map[string]any{"action": "approve"})
+	// Approving an agent login without a passkey assertion is refused.
+	noPasskey := doRequest(t, client, "POST", origin+"/api/account/login/"+loginResp.LoginID, []byte(`{"action":"approve"}`), authHeaders(nil), 403)
+	assertErrorCode(t, noPasskey, "passkey_required")
+	// A valid passkey assertion approves the login.
+	approveLoginPayload := loginPasskeyApprovePayload(t, client, origin, "127.0.0.1", loginResp.LoginID, adminCredID, adminKey, authHeaders(nil))
 	doRequest(t, client, "POST", origin+"/api/account/login/"+loginResp.LoginID, approveLoginPayload, authHeaders(nil), 200)
 	loginTokenBody := doRequest(t, client, "GET", origin+"/v1/login/"+loginResp.LoginID, nil, map[string]string{"Authorization": "Bearer " + loginResp.PollToken}, 200)
 	var loginToken struct {
@@ -295,6 +328,87 @@ func TestEndToEndVaultFlowWithPostgres(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("long-poll did not wake after approval")
+	}
+}
+
+func seedTestPasskey(t *testing.T, st *store.Store, userID, credentialID string) (*ecdsa.PrivateKey, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := make([]byte, 32)
+	y := make([]byte, 32)
+	key.PublicKey.X.FillBytes(x)
+	key.PublicKey.Y.FillBytes(y)
+	jwk, _ := json.Marshal(map[string]any{
+		"kty": "EC", "crv": "P-256",
+		"x":   base64.RawURLEncoding.EncodeToString(x),
+		"y":   base64.RawURLEncoding.EncodeToString(y),
+		"ext": true,
+	})
+	if _, err := st.Pool().Exec(context.Background(), `INSERT INTO user_passkeys (id, user_id, credential_id, public_key_jwk, alg, sign_count, transports, name, aaguid, backed_up, created_at)
+		VALUES ($1, $2, $3, $4, -7, 0, '[]', 'Test passkey', '', 0, $5)`,
+		store.NewUUID(), userID, credentialID, string(jwk), time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	return key, credentialID
+}
+
+func b64url(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+func loginPasskeyApprovePayload(t *testing.T, client *http.Client, origin, rpID, loginID, credentialID string, key *ecdsa.PrivateKey, headers map[string]string) []byte {
+	t.Helper()
+	optionsBody := doRequest(t, client, "POST", origin+"/api/account/login/"+loginID+"/passkey/options", []byte(`{}`), headers, 200)
+	var options struct {
+		ChallengeID string `json:"challengeId"`
+		PublicKey   struct {
+			Challenge string `json:"challenge"`
+		} `json:"publicKey"`
+	}
+	if err := json.Unmarshal(optionsBody, &options); err != nil || options.ChallengeID == "" || options.PublicKey.Challenge == "" {
+		t.Fatalf("passkey options: %s", optionsBody)
+	}
+	clientData, _ := json.Marshal(map[string]any{
+		"type": "webauthn.get", "challenge": options.PublicKey.Challenge, "origin": origin, "crossOrigin": false,
+	})
+	rpHash := sha256.Sum256([]byte(rpID))
+	authData := make([]byte, 0, 37)
+	authData = append(authData, rpHash[:]...)
+	authData = append(authData, 0x05)       // user present | user verified
+	authData = append(authData, 0, 0, 0, 1) // signature counter
+	clientHash := sha256.Sum256(clientData)
+	digestInput := append(append([]byte{}, authData...), clientHash[:]...)
+	digest := sha256.Sum256(digestInput)
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	payload, _ := json.Marshal(map[string]any{
+		"action":                   "approve",
+		"passkeyChallengeId":       options.ChallengeID,
+		"passkeyId":                credentialID,
+		"passkeyClientDataJSON":    b64url(clientData),
+		"passkeyAuthenticatorData": b64url(authData),
+		"passkeySignature":         b64url(sig),
+		"passkeyUserHandle":        "",
+	})
+	return payload
+}
+
+func assertErrorCode(t *testing.T, body []byte, want string) {
+	t.Helper()
+	var resp struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("expected JSON error body, got %s", body)
+	}
+	if resp.Error != want {
+		t.Fatalf("error code = %q, want %q (body %s)", resp.Error, want, body)
 	}
 }
 

@@ -19,12 +19,13 @@ import (
 )
 
 type Config struct {
-	AccessTeamDomain string
-	AccessAud        string
-	Environment      string
-	DevAuthEmail     string
-	AdminEmails      string
-	AdminSubs        string
+	AccessTeamDomain     string
+	AccessAud            string
+	Environment          string
+	DevAuthEmail         string
+	AdminEmails          string
+	AdminSubs            string
+	AllowInsecureDevAuth bool
 }
 
 type jwtHeader struct {
@@ -284,6 +285,9 @@ func Authenticate(r *http.Request, cfg Config) (*shared.Identity, error) {
 		return id, nil
 	}
 	if cfg.Environment != "development" && cfg.Environment != "test" {
+		return nil, nil
+	}
+	if !cfg.AllowInsecureDevAuth {
 		return nil, nil
 	}
 	email := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Dev-Email")))

@@ -17,6 +17,7 @@ import (
 
 	"claimcheck/internal/crypto"
 	"claimcheck/internal/relay"
+	"claimcheck/internal/shared"
 	"claimcheck/internal/store"
 	"claimcheck/internal/vault"
 	"claimcheck/web"
@@ -97,6 +98,12 @@ func main() {
 		cfg := vault.LoadConfig()
 		if cfg.Role == "" {
 			cfg.Role = role
+		}
+		if cfg.AllowInsecureDevAuth {
+			log.Printf("[claimcheck] WARNING: ALLOW_INSECURE_DEV_AUTH is enabled; development auth headers are accepted without Cloudflare Access")
+			if !isLoopbackHost(host) {
+				log.Printf("[claimcheck] WARNING: development auth is enabled while listening on non-loopback host %q", host)
+			}
 		}
 		dbURL := envString("DATABASE_URL")
 		if dbURL == "" {
@@ -244,16 +251,26 @@ func relayConfigFromEnv(port int, host string) (relay.Config, error) {
 		return relay.Config{}, errors.New("VAULT_RELAY_TOKEN is required")
 	}
 	return relay.Config{
-		VaultURL:      vaultURL,
-		RelayToken:    relayToken,
-		Port:          port,
-		Host:          host,
-		RecheckMS:     envIntOr("PG_TUNNEL_RECHECK_MS", 30000),
-		IdleMS:        envIntOr("PG_TUNNEL_IDLE_MS", 15*60*1000),
-		PingMS:        envIntOr("PG_TUNNEL_PING_MS", 25000),
-		PongMS:        envIntOr("PG_TUNNEL_PONG_MS", 15000),
-		HandshakeMS:   envIntOr("PG_TUNNEL_HANDSHAKE_MS", 12000),
-		AuthTimeoutMS: envIntOr("PG_TUNNEL_AUTH_MS", 5000),
-		MaxTunnels:    envIntOr("RELAY_MAX_TUNNELS", 500),
+		VaultURL:       vaultURL,
+		RelayToken:     relayToken,
+		Port:           port,
+		Host:           host,
+		RecheckMS:      envIntOr("PG_TUNNEL_RECHECK_MS", 30000),
+		IdleMS:         envIntOr("PG_TUNNEL_IDLE_MS", 15*60*1000),
+		PingMS:         envIntOr("PG_TUNNEL_PING_MS", 25000),
+		PongMS:         envIntOr("PG_TUNNEL_PONG_MS", 15000),
+		HandshakeMS:    envIntOr("PG_TUNNEL_HANDSHAKE_MS", 12000),
+		AuthTimeoutMS:  envIntOr("PG_TUNNEL_AUTH_MS", 5000),
+		MaxTunnels:     envIntOr("RELAY_MAX_TUNNELS", 500),
+		TrustedProxies: shared.ParseTrustedProxies(envString("TRUSTED_PROXIES")),
 	}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
 }

@@ -234,13 +234,55 @@ func (a *App) verifyManagePasskey(ctx context.Context, identity *shared.Identity
 	return passkey.ID, nil
 }
 
+// passkeyCredentialFromInput extracts the flattened WebAuthn assertion fields
+// used by approval-style POST handlers. It returns ok=false when any required
+// field is missing or oversized.
+func passkeyCredentialFromInput(input map[string]any) (challengeID, credentialID string, credential map[string]any, ok bool) {
+	challengeID, _ = input["passkeyChallengeId"].(string)
+	credentialID, _ = input["passkeyId"].(string)
+	clientDataJSON, _ := input["passkeyClientDataJSON"].(string)
+	authenticatorData, _ := input["passkeyAuthenticatorData"].(string)
+	signature, _ := input["passkeySignature"].(string)
+	userHandle, _ := input["passkeyUserHandle"].(string)
+	challengeID = strings.TrimSpace(challengeID)
+	credentialID = strings.TrimSpace(credentialID)
+	clientDataJSON = strings.TrimSpace(clientDataJSON)
+	authenticatorData = strings.TrimSpace(authenticatorData)
+	signature = strings.TrimSpace(signature)
+	userHandle = strings.TrimSpace(userHandle)
+	if challengeID == "" || credentialID == "" || clientDataJSON == "" || authenticatorData == "" || signature == "" ||
+		len(challengeID) > 128 || len(credentialID) > 1024 || len(clientDataJSON) > 4096 ||
+		len(authenticatorData) > 16384 || len(signature) > 2048 || len(userHandle) > 1024 {
+		return "", "", nil, false
+	}
+	var userHandleVal any
+	if userHandle != "" {
+		userHandleVal = userHandle
+	}
+	return challengeID, credentialID, map[string]any{
+		"id": credentialID, "type": "public-key",
+		"response": map[string]any{
+			"clientDataJSON": clientDataJSON, "authenticatorData": authenticatorData,
+			"signature": signature, "userHandle": userHandleVal,
+		},
+	}, true
+}
+
 func (a *App) verifyApprovalPasskey(ctx context.Context, identity *shared.Identity, requestID, challengeID, credentialID string, credential map[string]any) (string, error) {
+	return a.verifyBoundPasskey(ctx, identity, "approve", requestID, challengeID, credentialID, credential)
+}
+
+func (a *App) verifyLoginApprovalPasskey(ctx context.Context, identity *shared.Identity, loginID, challengeID, credentialID string, credential map[string]any) (string, error) {
+	return a.verifyBoundPasskey(ctx, identity, "login_approve", loginID, challengeID, credentialID, credential)
+}
+
+func (a *App) verifyBoundPasskey(ctx context.Context, identity *shared.Identity, purpose, boundID, challengeID, credentialID string, credential map[string]any) (string, error) {
 	challenge, err := a.store.GetPasskeyChallenge(ctx, challengeID)
 	if err != nil {
 		return "", err
 	}
 	now := time.Now().UnixMilli()
-	if challenge == nil || challenge.Purpose != "approve" || challenge.RequestID == nil || *challenge.RequestID != requestID ||
+	if challenge == nil || challenge.Purpose != purpose || challenge.RequestID == nil || *challenge.RequestID != boundID ||
 		challenge.UserID != identity.Sub || challenge.UsedAt != nil || challenge.ExpiresAt <= now {
 		return "", &webauthn.WebAuthnError{Message: "passkey verification challenge is invalid or expired"}
 	}

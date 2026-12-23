@@ -125,10 +125,62 @@ func (a *App) handleAccountLoginGet(w http.ResponseWriter, r *http.Request) {
 	}
 	shared.WriteJSON(w, 200, map[string]any{"login": map[string]any{
 		"id": row.ID, "label": row.Label, "requesterIp": row.RequesterIP,
+		"code": row.Code, "ipMatches": row.RequesterIP == a.clientIP(r),
 		"ttlDays": row.TtlDays, "status": row.Status, "createdAt": row.CreatedAt,
 		"expiresAt": row.ExpiresAt, "approvedAt": row.ApprovedAt,
 		"deliveryExpiresAt": row.DeliveryExpiresAt, "deliveredAt": row.DeliveredAt,
 	}})
+}
+
+func (a *App) handleAccountLoginPasskeyOptions(w http.ResponseWriter, r *http.Request) {
+	identity, ok := a.requireHumanMutation(w, r)
+	if !ok {
+		return
+	}
+	if !a.webReady {
+		shared.WriteJSON(w, 503, map[string]string{"error": "passkeys_unavailable"})
+		return
+	}
+	id := r.PathValue("id")
+	if !shared.UUIDRe.MatchString(id) {
+		shared.WriteJSON(w, 404, map[string]string{"error": "not_found"})
+		return
+	}
+	row, err := a.store.GetAgentLogin(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if row == nil {
+		shared.WriteJSON(w, 404, map[string]string{"error": "not_found"})
+		return
+	}
+	if row.Status != "pending" || time.Now().UnixMilli() >= row.ExpiresAt {
+		shared.WriteJSON(w, 409, map[string]string{"error": "not_pending", "detail": "That login request is no longer pending."})
+		return
+	}
+	passkeys, err := a.store.ListPasskeys(r.Context(), identity.Sub)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if len(passkeys) == 0 {
+		shared.WriteJSON(w, 409, map[string]string{"error": "no_passkeys", "detail": "No passkey is registered to your account. Add one under Account → Passkeys first."})
+		return
+	}
+	if retry, err := a.store.CheckRateLimit(r.Context(), "passkey-login-approve:"+id+":"+identity.Sub, 30, 600); err == nil && retry != nil {
+		shared.WriteJSON(w, 429, map[string]any{"error": "rate_limited", "retryAfter": *retry})
+		return
+	}
+	challenge, err := a.store.CreatePasskeyChallenge(r.Context(), identity.Sub, "login_approve", id, "")
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	shared.WriteJSON(w, 200, map[string]any{
+		"challengeId": challenge.ID,
+		"publicKey":   a.assertionOptions(passkeys, challenge.Challenge),
+	})
 }
 
 func (a *App) handleAccountLoginPost(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +234,27 @@ func (a *App) handleAccountLoginPost(w http.ResponseWriter, r *http.Request) {
 		shared.WriteJSON(w, 400, map[string]string{"error": "Unknown action."})
 		return
 	}
+	challengeID, credentialID, credential, hasPasskey := passkeyCredentialFromInput(input)
+	if !hasPasskey {
+		shared.WriteJSON(w, 403, map[string]string{
+			"error":  "passkey_required",
+			"detail": "Passkey verification is required to authorize an agent login.",
+		})
+		return
+	}
+	if _, err := a.verifyLoginApprovalPasskey(r.Context(), identity, id, challengeID, credentialID, credential); err != nil {
+		var wa *webauthn.WebAuthnError
+		if errors.As(err, &wa) {
+			shared.WriteJSON(w, 400, map[string]string{"error": "passkey_verification_failed", "detail": "Passkey verification failed: " + wa.Message})
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
+	a.store.AuditBestEffort(r.Context(), store.AuditInput{
+		ActorSub: identity.Sub, ActorEmail: identity.Email, Action: "agent_login.passkey_verified",
+		TargetType: "agent_login", TargetID: id, Detail: map[string]any{"label": row.Label},
+	})
 	deliveryExpiresAt := now + 120*1000
 	updated, err := a.store.ApproveAgentLogin(r.Context(), id, identity.Sub, identity.Email, now, deliveryExpiresAt)
 	if err != nil {

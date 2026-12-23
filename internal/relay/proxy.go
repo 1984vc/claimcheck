@@ -255,7 +255,7 @@ func (s *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleProxy(w http.ResponseWriter, r *http.Request, rawPath, rawQuery, method string) {
-	if !s.limiter.Allow("http:ip:"+relayClientIP(r), 600, time.Minute) {
+	if !s.limiter.Allow("http:ip:"+relayClientIP(r, s.cfg.TrustedProxies), 600, time.Minute) {
 		writeProxyDenied(w, "rate_limited", http.StatusTooManyRequests)
 		return
 	}
@@ -423,7 +423,7 @@ func (s *RelayServer) handleSQL(w http.ResponseWriter, r *http.Request, rawPath,
 		writeProxyDenied(w, "method_not_allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.limiter.Allow("sql:ip:"+relayClientIP(r), 300, time.Minute) {
+	if !s.limiter.Allow("sql:ip:"+relayClientIP(r, s.cfg.TrustedProxies), 300, time.Minute) {
 		writeProxyDenied(w, "rate_limited", http.StatusTooManyRequests)
 		return
 	}

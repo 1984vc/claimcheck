@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"claimcheck/internal/session"
@@ -286,37 +285,13 @@ func (a *App) handleApprovePost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if passkeyRequired {
-		challengeID, _ := input["passkeyChallengeId"].(string)
-		credentialID, _ := input["passkeyId"].(string)
-		clientDataJSON, _ := input["passkeyClientDataJSON"].(string)
-		authenticatorData, _ := input["passkeyAuthenticatorData"].(string)
-		signature, _ := input["passkeySignature"].(string)
-		userHandle, _ := input["passkeyUserHandle"].(string)
-		challengeID = strings.TrimSpace(challengeID)
-		credentialID = strings.TrimSpace(credentialID)
-		clientDataJSON = strings.TrimSpace(clientDataJSON)
-		authenticatorData = strings.TrimSpace(authenticatorData)
-		signature = strings.TrimSpace(signature)
-		userHandle = strings.TrimSpace(userHandle)
-		if challengeID == "" || credentialID == "" || clientDataJSON == "" || authenticatorData == "" || signature == "" ||
-			len(challengeID) > 128 || len(credentialID) > 1024 || len(clientDataJSON) > 4096 ||
-			len(authenticatorData) > 16384 || len(signature) > 2048 || len(userHandle) > 1024 {
+		challengeID, credentialID, credential, ok := passkeyCredentialFromInput(input)
+		if !ok {
 			shared.WriteJSON(w, 403, map[string]string{
 				"error":  "passkey_required",
 				"detail": "Passkey verification is required for the selected connection. Register a passkey under Account → Passkeys, then approve again.",
 			})
 			return
-		}
-		var userHandleVal any
-		if userHandle != "" {
-			userHandleVal = userHandle
-		}
-		credential := map[string]any{
-			"id": credentialID, "type": "public-key",
-			"response": map[string]any{
-				"clientDataJSON": clientDataJSON, "authenticatorData": authenticatorData,
-				"signature": signature, "userHandle": userHandleVal,
-			},
 		}
 		if _, err := a.verifyApprovalPasskey(r.Context(), identity, id, challengeID, credentialID, credential); err != nil {
 			var wa *webauthn.WebAuthnError
