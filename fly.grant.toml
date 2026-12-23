@@ -19,6 +19,7 @@ primary_region = "sjc"
   ACCESS_TEAM_DOMAIN = "https://1984-auth.cloudflareaccess.com"
   # ACCESS_AUD is supplied as a Fly secret: fly secrets set ACCESS_AUD=<audience tag>
   ADMIN_EMAILS = "mdp@1984.vc"
+  TRUSTED_PROXIES = "127.0.0.1/32,::1/128"
   PENDING_TTL_SECONDS = "600"
   DELIVERY_TTL_SECONDS = "120"
   DEFAULT_TTL_SECONDS = "300"
