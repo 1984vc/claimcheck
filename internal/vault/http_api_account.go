@@ -440,6 +440,11 @@ func (a *App) handleAccountPasskeyRegister(w http.ResponseWriter, r *http.Reques
 			shared.WriteJSON(w, 400, map[string]string{"error": wa.Message})
 			return
 		}
+		var se *store.Error
+		if errors.As(err, &se) {
+			shared.WriteJSON(w, se.Status, map[string]string{"error": se.Message})
+			return
+		}
 		log.Printf("[passkeys] registration failed: %s", shared.SanitizeErrorMessage(err))
 		shared.WriteJSON(w, 503, map[string]string{"error": "passkey_registration_failed"})
 		return

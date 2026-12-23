@@ -247,7 +247,7 @@ func (a *App) createAccessRequest(ctx context.Context, r *http.Request, publicBa
 	requestID := store.NewUUID()
 	pollToken := shared.RandomToken(32)
 	code := sixDigitCode()
-	if err := a.sessions.Init(ctx, sessionInitInput(requestID, code, shared.SHA256Base64URL(pollToken), reason, agentLabel, ip, pendingTTL, deliveryTTL, items)); err != nil {
+	if err := a.sessions.Init(ctx, sessionInitInput(requestID, code, shared.SHA256Base64URL(pollToken), reason, agentLabel, ip, agent.UserID, pendingTTL, deliveryTTL, items)); err != nil {
 		log.Printf("[requests] session init failed: %s", shared.SanitizeErrorMessage(err))
 		return 503, map[string]any{"error": "service_unavailable"}, nil
 	}
@@ -276,11 +276,11 @@ func (a *App) createAccessRequest(ctx context.Context, r *http.Request, publicBa
 	}, nil
 }
 
-func sessionInitInput(requestID, code, pollHash, reason, agentLabel, ip string, pendingTTL, deliveryTTL int, items []shared.RequestItem) sessionInit {
+func sessionInitInput(requestID, code, pollHash, reason, agentLabel, ip, requestedByUserID string, pendingTTL, deliveryTTL int, items []shared.RequestItem) sessionInit {
 	return sessionInit{
 		RequestID: requestID, Code: code, PollTokenHash: pollHash, Reason: reason,
-		AgentLabel: agentLabel, RequesterIP: ip, PendingTtlSeconds: pendingTTL,
-		DeliveryTtlSeconds: deliveryTTL, Items: items,
+		AgentLabel: agentLabel, RequesterIP: ip, RequestedByUserID: requestedByUserID,
+		PendingTtlSeconds: pendingTTL, DeliveryTtlSeconds: deliveryTTL, Items: items,
 	}
 }
 

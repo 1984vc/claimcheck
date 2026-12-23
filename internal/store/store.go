@@ -241,10 +241,15 @@ func (s *Store) EnsureUser(ctx context.Context, identity IdentityLike, allowCrea
 	}
 	err = tx.QueryRow(ctx, `SELECT id, email, status FROM users WHERE email = $1 FOR UPDATE`, identity.Email).Scan(&id, &email, &status)
 	if err == nil {
-		oldID := id
-		if status == "invited" {
-			status = "onboarding"
+		// Only unclaimed invitations may be rebound from their placeholder
+		// "invite-..." id to the Access subject on first login. Never rewrite
+		// the id of an existing active/suspended account if Access starts
+		// issuing a different subject for the same email.
+		if status != "invited" || !strings.HasPrefix(id, "invite-") {
+			return "identity_mismatch", nil
 		}
+		oldID := id
+		status = "onboarding"
 		if _, err := tx.Exec(ctx, `UPDATE users SET id = $1, name = $2, last_login_at = $3, status = $4 WHERE id = $5`, identity.Sub, identity.Name, now, status, oldID); err != nil {
 			return "", err
 		}

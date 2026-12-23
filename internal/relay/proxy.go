@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"claimcheck/internal/shared"
 )
 
 var (
@@ -182,14 +184,17 @@ func filterResponseHeaders(upstream *http.Response, w http.ResponseWriter) {
 }
 
 type RelayServer struct {
-	cfg    Config
-	vault  *VaultClient
-	hub    *TunnelHub
-	client *http.Client
+	cfg     Config
+	vault   *VaultClient
+	hub     *TunnelHub
+	client  *http.Client
+	limiter *rateLimiter
 }
 
 func NewRelayServer(cfg Config) *RelayServer {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = newSafeDialer(10 * time.Second).DialContext
 	client := &http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -197,11 +202,13 @@ func NewRelayServer(cfg Config) *RelayServer {
 		},
 	}
 	vault := NewVaultClient(cfg.VaultURL, cfg.RelayToken)
+	limiter := newRateLimiter()
 	return &RelayServer{
-		cfg:    cfg,
-		vault:  vault,
-		hub:    NewTunnelHub(vault, cfg),
-		client: client,
+		cfg:     cfg,
+		vault:   vault,
+		hub:     NewTunnelHub(vault, cfg, limiter),
+		client:  client,
+		limiter: limiter,
 	}
 }
 
@@ -248,13 +255,17 @@ func (s *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleProxy(w http.ResponseWriter, r *http.Request, rawPath, rawQuery, method string) {
+	if !s.limiter.Allow("http:ip:"+relayClientIP(r), 600, time.Minute) {
+		writeProxyDenied(w, "rate_limited", http.StatusTooManyRequests)
+		return
+	}
 	sessionToken := extractSessionToken(r)
 	if sessionToken == "" {
 		log.Printf("[proxy] denied method=%s path=%s reason=missing_session", method, rawPath)
 		writeProxyDenied(w, "missing_session", http.StatusUnauthorized)
 		return
 	}
-	if len(sessionToken) > 256 {
+	if len(sessionToken) > 256 || !shared.SessionTokenRe.MatchString(sessionToken) {
 		log.Printf("[proxy] denied method=%s path=%s reason=invalid_session", method, rawPath)
 		writeProxyDenied(w, "invalid_session", http.StatusUnauthorized)
 		return
@@ -412,13 +423,17 @@ func (s *RelayServer) handleSQL(w http.ResponseWriter, r *http.Request, rawPath,
 		writeProxyDenied(w, "method_not_allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.limiter.Allow("sql:ip:"+relayClientIP(r), 300, time.Minute) {
+		writeProxyDenied(w, "rate_limited", http.StatusTooManyRequests)
+		return
+	}
 	sessionToken := extractSessionToken(r)
 	if sessionToken == "" {
 		log.Printf("[sql] denied path=%s reason=missing_session", rawPath)
 		writeProxyDenied(w, "missing_session", http.StatusUnauthorized)
 		return
 	}
-	if len(sessionToken) > 256 {
+	if len(sessionToken) > 256 || !shared.SessionTokenRe.MatchString(sessionToken) {
 		log.Printf("[sql] denied path=%s reason=invalid_session", rawPath)
 		writeProxyDenied(w, "invalid_session", http.StatusUnauthorized)
 		return

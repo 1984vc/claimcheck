@@ -123,6 +123,9 @@ func parseCoseKey(value any) (PublicKeyJWK, int, error) {
 	if !okX || !okY || len(x) != 32 || len(y) != 32 {
 		return PublicKeyJWK{}, 0, waErr("passkey public key is malformed")
 	}
+	if !elliptic.P256().IsOnCurve(new(big.Int).SetBytes(x), new(big.Int).SetBytes(y)) {
+		return PublicKeyJWK{}, 0, waErr("passkey public key is not on the P-256 curve")
+	}
 	return PublicKeyJWK{
 		Kty: "EC",
 		Crv: "P-256",

@@ -555,7 +555,7 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `PENDING_TTL_SECONDS` / `DELIVERY_TTL_SECONDS` / `DEFAULT_TTL_SECONDS` | Approval, one-time delivery, and default grant TTLs. |
 | `DEV_AUTH_EMAIL` | Local development/test only; ignored in production. |
 | `VAULT_URL` / `VAULT_RELAY_TOKEN` | Relay-only settings for the vault authorize backend and per-relay secret. |
-| `PORT` / `HOST` | Listen address; defaults to `8080` / `0.0.0.0`. |
+| `PORT` / `HOST` | Listen address; defaults to `8080` / `127.0.0.1` for the vault role and `0.0.0.0` for relay/combined. |
 | `PG_TUNNEL_*` | Relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`, `AUTH_MS`). |
 | `VAULT_ROLE` | Legacy Cloudflare Worker role: `combined` (default), `vault`, or `proxy`. |
 

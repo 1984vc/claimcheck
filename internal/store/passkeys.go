@@ -137,9 +137,31 @@ func (s *Store) GetPasskeyByCredentialAny(ctx context.Context, credentialID stri
 }
 
 func (s *Store) CreatePasskey(ctx context.Context, p PasskeyRow) (*PasskeyRow, error) {
-	if _, err := s.pool.Exec(ctx, `INSERT INTO user_passkeys (id, user_id, credential_id, public_key_jwk, alg, sign_count, transports, name, aaguid, backed_up, created_at, last_used_at)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id=$1 FOR UPDATE`, p.UserID).Scan(&status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, Err("User not found.", 404)
+		}
+		return nil, err
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM user_passkeys WHERE user_id=$1`, p.UserID).Scan(&count); err != nil {
+		return nil, err
+	}
+	if count >= 10 {
+		return nil, Err("passkey_limit", 409)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO user_passkeys (id, user_id, credential_id, public_key_jwk, alg, sign_count, transports, name, aaguid, backed_up, created_at, last_used_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULL)`,
 		p.ID, p.UserID, p.CredentialID, p.PublicKeyJWK, p.Alg, p.SignCount, p.Transports, p.Name, p.AAGUID, p.BackedUp, p.CreatedAt); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return scanPasskey(s.pool.QueryRow(ctx, `SELECT `+passkeyColumns+` FROM user_passkeys WHERE id=$1`, p.ID))
@@ -160,12 +182,28 @@ func (s *Store) DeletePasskey(ctx context.Context, actor IdentityLike, passkeyID
 		return err
 	}
 	defer tx.Rollback(ctx)
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Err("Passkey not found.", 404)
+		}
+		return err
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_passkeys WHERE id=$1 AND user_id=$2)`, passkeyID, userID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
 		return Err("Passkey not found.", 404)
+	}
+	if status == "active" {
+		var count int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM user_passkeys WHERE user_id=$1`, userID).Scan(&count); err != nil {
+			return err
+		}
+		if count <= 1 {
+			return Err("You cannot remove your last passkey. Add another passkey first.", 409)
+		}
 	}
 	if err := s.auditTx(ctx, tx, AuditInput{ActorSub: actor.Sub, ActorEmail: actor.Email, Action: "passkey.removed", TargetType: "passkey", TargetID: passkeyID}); err != nil {
 		return err

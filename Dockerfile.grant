@@ -21,12 +21,17 @@ COPY web/embed.go ./web/embed.go
 COPY --from=web /app/web/dist ./web/dist
 RUN go build -mod=vendor -trimpath -ldflags="-s -w" -o /out/claimcheck ./cmd/claimcheck
 
-FROM cloudflare/cloudflared:latest AS cloudflared
+FROM cloudflare/cloudflared@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4 AS cloudflared
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 claimcheck \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin claimcheck
 COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 COPY --from=build /out/claimcheck /claimcheck
+USER 10001:10001
 EXPOSE 8080
 ENV CLAIMCHECK_ROLE=vault
 ENTRYPOINT ["/claimcheck"]

@@ -362,7 +362,7 @@ func connectUpstreamAndAuthenticate(plan *SQLPlan, clientParams map[string]strin
 	if dialTimeout > 5*time.Second {
 		dialTimeout = 5 * time.Second
 	}
-	dialer := &net.Dialer{Timeout: dialTimeout}
+	dialer := newSafeDialer(dialTimeout)
 	conn, err := dialer.Dial("tcp", net.JoinHostPort(plan.Host, strconv.Itoa(plan.Port)))
 	if err != nil {
 		if ne, ok := err.(net.Error); ok && ne.Timeout() {
@@ -557,7 +557,7 @@ func wrapUpstreamError(err error, password string) error {
 }
 
 func sendCancelRequest(plan *SQLPlan, raw []byte, timeout time.Duration) error {
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := newSafeDialer(timeout)
 	conn, err := dialer.Dial("tcp", net.JoinHostPort(plan.Host, strconv.Itoa(plan.Port)))
 	if err != nil {
 		return err

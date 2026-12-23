@@ -360,6 +360,10 @@ func (a *App) handleRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleRelayAuthorize(w http.ResponseWriter, r *http.Request) {
+	if retry, err := a.store.CheckRateLimit(r.Context(), "relay-authorize:ip:"+clientIP(r), 1200, 60); err == nil && retry != nil {
+		shared.WriteJSONHeaders(w, 429, map[string]any{"error": "rate_limited", "retryAfter": *retry}, map[string]string{"Retry-After": strconv.Itoa(*retry)})
+		return
+	}
 	presented := strings.TrimSpace(r.Header.Get("X-Vault-Relay-Token"))
 	relay, err := a.store.VerifyRelayToken(r.Context(), presented)
 	if err != nil {
@@ -451,6 +455,17 @@ func (a *App) currentHuman(w http.ResponseWriter, r *http.Request, isAPI bool) (
 			})
 		} else {
 			shared.WriteHTML(w, 403, standaloneMessageHTML("Not invited", "Not invited", "This account has not been invited to this vault. Ask an administrator to invite your email first.", "", ""))
+		}
+		return nil, "", false
+	}
+	if status == "identity_mismatch" {
+		if isAPI {
+			shared.WriteJSON(w, 403, map[string]any{
+				"error":  "identity_mismatch",
+				"detail": "This email is already linked to a different sign-in identity. Ask an administrator to resolve the account.",
+			})
+		} else {
+			shared.WriteHTML(w, 403, standaloneMessageHTML("Identity mismatch", "Identity mismatch", "This email is already linked to a different sign-in identity. Ask an administrator to resolve the account.", "", ""))
 		}
 		return nil, "", false
 	}

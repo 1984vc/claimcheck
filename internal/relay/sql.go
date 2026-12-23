@@ -283,6 +283,7 @@ func executeSQLQueries(plan *SQLPlan, rawBody string) (*SQLResponse, error) {
 		return nil, &SQLUpstreamError{Message: SanitizeErrorMessage(parseErr, plan.Password)}
 	}
 	config.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	config.DialFunc = safeDialContext
 
 	connectCtx, connectCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer connectCancel()
@@ -306,8 +307,14 @@ func executeSQLQueries(plan *SQLPlan, rawBody string) (*SQLResponse, error) {
 			for i, field := range fields {
 				columns[i] = field.Name
 			}
-			var allRows []map[string]any
+			visibleRows := []map[string]any{}
+			truncated := false
+			budget := sqlMaxResponseChars
 			for rows.Next() {
+				if len(visibleRows) >= parsed.MaxRows {
+					truncated = true
+					break
+				}
 				values, valueErr := rows.Values()
 				if valueErr != nil {
 					queryErr = valueErr
@@ -323,7 +330,18 @@ func executeSQLQueries(plan *SQLPlan, rawBody string) (*SQLResponse, error) {
 					}
 					row[colName] = normalizeSQLValue(value, oid)
 				}
-				allRows = append(allRows, row)
+				rowJSON, marshalErr := json.Marshal(row)
+				if marshalErr != nil {
+					queryErr = marshalErr
+					break
+				}
+				if len(rowJSON) > budget {
+					rows.Close()
+					queryCancel()
+					return nil, sqlRequestErr("result_too_large", "SQL result is too large; add a LIMIT or select fewer columns", 413)
+				}
+				budget -= len(rowJSON) + 1
+				visibleRows = append(visibleRows, row)
 			}
 			rows.Close()
 			if queryErr == nil {
@@ -348,17 +366,9 @@ func executeSQLQueries(plan *SQLPlan, rawBody string) (*SQLResponse, error) {
 					PgCode:  pgCode,
 				}
 			}
-			truncated := len(allRows) > parsed.MaxRows
-			visibleRows := allRows
-			if truncated {
-				visibleRows = allRows[:parsed.MaxRows]
-			}
-			if visibleRows == nil {
-				visibleRows = []map[string]any{}
-			}
 			rowCount := int(tag.RowsAffected())
-			if len(allRows) > 0 && rowCount == 0 {
-				rowCount = len(allRows)
+			if len(visibleRows) > 0 && rowCount == 0 {
+				rowCount = len(visibleRows)
 			}
 			results = append(results, SQLResultRow{
 				Columns:   columns,

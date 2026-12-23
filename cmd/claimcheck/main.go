@@ -76,7 +76,11 @@ func main() {
 	port := envIntOr("PORT", 8080)
 	host := envString("HOST")
 	if host == "" {
-		host = "0.0.0.0"
+		if role == "vault" {
+			host = "127.0.0.1"
+		} else {
+			host = "0.0.0.0"
+		}
 	}
 	if port < 1 || port > 65535 {
 		log.Println("PORT must be an integer between 1 and 65535")
@@ -174,7 +178,8 @@ func main() {
 		if cfPath == "" {
 			cfPath = "cloudflared"
 		}
-		cmd := exec.Command(cfPath, "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run", "--token", tunnelToken)
+		cmd := exec.Command(cfPath, "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run")
+		cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+tunnelToken)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
@@ -249,5 +254,6 @@ func relayConfigFromEnv(port int, host string) (relay.Config, error) {
 		PongMS:        envIntOr("PG_TUNNEL_PONG_MS", 15000),
 		HandshakeMS:   envIntOr("PG_TUNNEL_HANDSHAKE_MS", 12000),
 		AuthTimeoutMS: envIntOr("PG_TUNNEL_AUTH_MS", 5000),
+		MaxTunnels:    envIntOr("RELAY_MAX_TUNNELS", 500),
 	}, nil
 }

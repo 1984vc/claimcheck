@@ -62,6 +62,7 @@ type SessionState struct {
 	Reason             string        `json:"reason"`
 	AgentLabel         string        `json:"agentLabel"`
 	RequesterIP        string        `json:"requesterIp"`
+	RequestedByUserID  string        `json:"requestedByUserId,omitempty"`
 	CreatedAt          int64         `json:"createdAt"`
 	PendingExpiresAt   int64         `json:"pendingExpiresAt"`
 	DeliveryExpiresAt  int64         `json:"deliveryExpiresAt"`
@@ -82,18 +83,19 @@ type SessionState struct {
 }
 
 type PublicSessionState struct {
-	RequestID        string        `json:"requestId"`
-	Code             string        `json:"code"`
-	Reason           string        `json:"reason"`
-	AgentLabel       string        `json:"agentLabel"`
-	RequesterIP      string        `json:"requesterIp"`
-	CreatedAt        int64         `json:"createdAt"`
-	PendingExpiresAt int64         `json:"pendingExpiresAt"`
-	Status           string        `json:"status"`
-	Items            []RequestItem `json:"items"`
-	ApprovedBy       *Actor        `json:"approvedBy,omitempty"`
-	ApprovedAt       *int64        `json:"approvedAt,omitempty"`
-	ExpiresAt        *int64        `json:"expiresAt,omitempty"`
+	RequestID         string        `json:"requestId"`
+	Code              string        `json:"code"`
+	Reason            string        `json:"reason"`
+	AgentLabel        string        `json:"agentLabel"`
+	RequesterIP       string        `json:"requesterIp"`
+	RequestedByUserID string        `json:"requestedByUserId,omitempty"`
+	CreatedAt         int64         `json:"createdAt"`
+	PendingExpiresAt  int64         `json:"pendingExpiresAt"`
+	Status            string        `json:"status"`
+	Items             []RequestItem `json:"items"`
+	ApprovedBy        *Actor        `json:"approvedBy,omitempty"`
+	ApprovedAt        *int64        `json:"approvedAt,omitempty"`
+	ExpiresAt         *int64        `json:"expiresAt,omitempty"`
 }
 
 type ApproveGrantInput struct {

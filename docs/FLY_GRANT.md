@@ -8,7 +8,7 @@ The Go binary in `cmd/claimcheck` is one codebase with separate runtime roles:
 
 ## Fly deployment (`claimcheck-grant`)
 
-`fly.grant.toml` and `Dockerfile.grant` build the vault role together with `cloudflared`. The app is created in the `1984` Fly organization, region `sjc`, with no `[http_service]` and no Fly public IPs. `cloudflared` makes an outbound-only tunnel to Cloudflare for `claimcheck.1984vc.com` and forwards to `127.0.0.1:8080`.
+`fly.grant.toml` and `Dockerfile.grant` build the vault role together with `cloudflared`. The app is created in the `1984` Fly organization, region `sjc`, with no `[http_service]` and no Fly public IPs. The vault listens on `127.0.0.1:8080` only (never on Fly's 6PN interface); `cloudflared` makes an outbound-only tunnel to Cloudflare for `claimcheck.1984vc.com` and forwards to `127.0.0.1:8080`.
 
 Required Fly secrets on `claimcheck-grant`:
 
@@ -16,10 +16,11 @@ Required Fly secrets on `claimcheck-grant`:
 - `VAULT_KEY_CURRENT` — JSON `{"id":"...","publicKey":"...","privateKey":"..."}` (generate with `go run ./cmd/claimcheck keygen --id <kid>`)
 - `VAULT_KEY_PREVIOUS` — optional previous key during rotation
 - `CLOUDFLARE_TUNNEL_TOKEN` — token for the named Cloudflare Tunnel
+- `ACCESS_AUD` — Cloudflare Access application audience tag
 
 Do not put `VAULT_KEY_*` or `DATABASE_URL` on the relay app.
 
-Non-secret vars live in `fly.grant.toml`: `VAULT_PUBLIC_URL`, `PROXY_PUBLIC_URL`, `VAULT_PUBLIC_HOST`, `PROXY_PUBLIC_HOST`, `BLOCKED_UPSTREAM_HOSTS`, WebAuthn RP ID/origin, Access team domain/AUD, admin allowlist, TTLs, and `ENVIRONMENT=production`.
+Non-secret vars live in `fly.grant.toml`: `VAULT_PUBLIC_URL`, `PROXY_PUBLIC_URL`, `VAULT_PUBLIC_HOST`, `PROXY_PUBLIC_HOST`, `BLOCKED_UPSTREAM_HOSTS`, WebAuthn RP ID/origin, Access team domain, admin allowlist, TTLs, and `ENVIRONMENT=production`.
 
 The vault applies Postgres migrations embedded in `internal/store/migrations/` on startup.
 

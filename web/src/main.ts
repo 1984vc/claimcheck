@@ -1393,6 +1393,7 @@ async function viewApprove(id: string): Promise<void> {
     <div id="approve-error" class="alert danger" hidden></div>
     <dl class="facts facts-approval">
       <div class="facts-wide"><dt>Requester</dt><dd>${esc(state.agentLabel)} <span class="subtle mono">· ${esc(state.requesterIp)}</span></dd></div>
+      <div><dt>Verification code</dt><dd class="mono">${esc(state.code)}</dd></div>
       <div><dt>Requested</dt><dd>${formatTime(state.createdAt)}</dd></div>
       <div><dt>Expires</dt><dd>${formatTime(state.pendingExpiresAt)}</dd></div>
     </dl>

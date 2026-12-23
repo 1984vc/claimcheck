@@ -44,6 +44,17 @@ func (a *App) buildApprovalView(r *http.Request, state *shared.PublicSessionStat
 	return &approvalView{state: state, allowedKeys: allowedKeys}, nil
 }
 
+func (a *App) requireRequestRequester(w http.ResponseWriter, state *shared.PublicSessionState, identity *shared.Identity) bool {
+	if state.RequestedByUserID == "" || state.RequestedByUserID != identity.Sub {
+		shared.WriteJSON(w, 403, map[string]string{
+			"error":  "not_requester",
+			"detail": "Only the account whose agent created this request can view or approve it.",
+		})
+		return false
+	}
+	return true
+}
+
 func (a *App) handleApproveGet(w http.ResponseWriter, r *http.Request) {
 	identity, ok := a.requireHuman(w, r, true)
 	if !ok {
@@ -61,6 +72,9 @@ func (a *App) handleApproveGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if state == nil {
 		shared.WriteJSON(w, 404, map[string]string{"error": "not_found"})
+		return
+	}
+	if !a.requireRequestRequester(w, state, identity) {
 		return
 	}
 	view, err := a.buildApprovalView(r, state, identity.Sub)
@@ -98,6 +112,9 @@ func (a *App) handleApprovePasskeyOptions(w http.ResponseWriter, r *http.Request
 	}
 	if state == nil {
 		shared.WriteJSON(w, 404, map[string]string{"error": "not_found"})
+		return
+	}
+	if !a.requireRequestRequester(w, state, identity) {
 		return
 	}
 	if state.Status != "pending" {
@@ -161,6 +178,9 @@ func (a *App) handleApprovePost(w http.ResponseWriter, r *http.Request) {
 	}
 	if state == nil {
 		shared.WriteJSON(w, 404, map[string]string{"error": "not_found"})
+		return
+	}
+	if !a.requireRequestRequester(w, state, identity) {
 		return
 	}
 	if state.Status != "pending" {

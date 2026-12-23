@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"claimcheck/internal/shared"
 )
 
 const wsMaxMessageSize = 16 * 1024 * 1024
@@ -24,16 +26,21 @@ var connectionIDRe = regexp.MustCompile(connectionIDPattern)
 type TunnelHub struct {
 	vault    *VaultClient
 	cfg      Config
+	limiter  *rateLimiter
 	upgrader websocket.Upgrader
 	mu       sync.Mutex
 	active   map[*tunnelSession]struct{}
 }
 
-func NewTunnelHub(vault *VaultClient, cfg Config) *TunnelHub {
+func NewTunnelHub(vault *VaultClient, cfg Config, limiter *rateLimiter) *TunnelHub {
+	if limiter == nil {
+		limiter = newRateLimiter()
+	}
 	return &TunnelHub{
-		vault:  vault,
-		cfg:    cfg,
-		active: map[*tunnelSession]struct{}{},
+		vault:   vault,
+		cfg:     cfg,
+		limiter: limiter,
+		active:  map[*tunnelSession]struct{}{},
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  32 * 1024,
 			WriteBufferSize: 32 * 1024,
@@ -62,6 +69,10 @@ func parsePgTunnelPath(r *http.Request) (string, bool) {
 }
 
 func (h *TunnelHub) HandleHTTP(w http.ResponseWriter, r *http.Request) {
+	if !h.limiter.Allow("ws:ip:"+relayClientIP(r), 30, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+		return
+	}
 	if !websocket.IsWebSocketUpgrade(r) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{
 			"error":   "tunnel_unsupported_on_worker",
@@ -74,14 +85,34 @@ func (h *TunnelHub) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	headerToken := strings.TrimSpace(r.Header.Get(sessionTokenHeader))
+	if headerToken != "" && (len(headerToken) > 256 || !shared.SessionTokenRe.MatchString(headerToken)) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_session"})
+		return
+	}
+	maxTunnels := h.cfg.MaxTunnels
+	if maxTunnels <= 0 {
+		maxTunnels = 500
+	}
+	h.mu.Lock()
+	full := len(h.active) >= maxTunnels
+	h.mu.Unlock()
+	if full {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too_many_tunnels"})
+		return
+	}
 	ws, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	ws.SetReadLimit(wsMaxMessageSize)
-	headerToken := strings.TrimSpace(r.Header.Get(sessionTokenHeader))
 	session := newTunnelSession(h, ws, connection, headerToken)
 	h.mu.Lock()
+	if len(h.active) >= maxTunnels {
+		h.mu.Unlock()
+		session.writeClose(1013, "too_many_tunnels")
+		return
+	}
 	h.active[session] = struct{}{}
 	h.mu.Unlock()
 	go session.run()
@@ -384,7 +415,7 @@ func (s *tunnelSession) run() {
 			token = strings.TrimSpace(authFrame.SessionToken)
 		}
 	}
-	if token == "" || len(token) > 256 {
+	if token == "" || len(token) > 256 || !shared.SessionTokenRe.MatchString(token) {
 		s.finish("invalid_session", finishOptions{wsCode: 4401, textError: "invalid_session"})
 		return
 	}

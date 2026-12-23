@@ -136,6 +136,11 @@ func firstCSV(value string) string {
 }
 
 func requestOrigin(r *http.Request, cfg Config) string {
+	if raw := strings.TrimSpace(cfg.VaultPublicURL); raw != "" {
+		if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host
+		}
+	}
 	proto := strings.ToLower(strings.TrimSpace(firstCSV(r.Header.Get("X-Forwarded-Proto"))))
 	if proto != "https" && proto != "http" {
 		if r.TLS != nil {

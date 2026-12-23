@@ -6,7 +6,7 @@ primary_region = "sjc"
 
 [env]
   PORT = "8080"
-  HOST = "0.0.0.0"
+  HOST = "127.0.0.1"
   CLAIMCHECK_ROLE = "vault"
   ENVIRONMENT = "production"
   VAULT_PUBLIC_URL = "https://claimcheck.1984vc.com"
@@ -17,7 +17,7 @@ primary_region = "sjc"
   WEBAUTHN_RP_ID = "claimcheck.1984vc.com"
   WEBAUTHN_ORIGIN = "https://claimcheck.1984vc.com"
   ACCESS_TEAM_DOMAIN = "https://1984-auth.cloudflareaccess.com"
-  ACCESS_AUD = "f43c1bc016134154f3a77ab4e5696c0ad50a2ec66bf4139e9a36b6824e399524"
+  # ACCESS_AUD is supplied as a Fly secret: fly secrets set ACCESS_AUD=<audience tag>
   ADMIN_EMAILS = "mdp@1984.vc"
   PENDING_TTL_SECONDS = "600"
   DELIVERY_TTL_SECONDS = "120"

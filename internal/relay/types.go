@@ -51,6 +51,7 @@ type Config struct {
 	PongMS        int
 	HandshakeMS   int
 	AuthTimeoutMS int
+	MaxTunnels    int
 }
 
 type AuthorizeInput struct {

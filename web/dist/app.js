@@ -375,6 +375,7 @@ write: POST, PUT, PATCH, DELETE`,m=s&&Array.isArray(a.allowedRequestHeaders)?a.a
     <div id="approve-error" class="alert danger" hidden></div>
     <dl class="facts facts-approval">
       <div class="facts-wide"><dt>Requester</dt><dd>${i(n.agentLabel)} <span class="subtle mono">\xB7 ${i(n.requesterIp)}</span></dd></div>
+      <div><dt>Verification code</dt><dd class="mono">${i(n.code)}</dd></div>
       <div><dt>Requested</dt><dd>${C(n.createdAt)}</dd></div>
       <div><dt>Expires</dt><dd>${C(n.pendingExpiresAt)}</dd></div>
     </dl>

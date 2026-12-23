@@ -41,6 +41,7 @@ type InitInput struct {
 	Reason             string
 	AgentLabel         string
 	RequesterIP        string
+	RequestedByUserID  string
 	PendingTtlSeconds  int
 	DeliveryTtlSeconds int
 	Items              []shared.RequestItem
@@ -215,6 +216,10 @@ func (m *Manager) SweepExpired(ctx context.Context) error {
 		}
 	}
 	m.store.DeleteOldSessionIndex(ctx, now-CLEANUP_RETENTION_MS)
+	_, _ = m.pool.Exec(ctx, `DELETE FROM rate_limits WHERE window_start < $1`, now/1000-86_400)
+	_, _ = m.pool.Exec(ctx, `DELETE FROM sessions
+		WHERE (status IN ('revoked', 'denied', 'expired') AND COALESCE(terminal_at, updated_at) < $1)
+		   OR (status = 'approved' AND delivered_at IS NOT NULL AND updated_at < $1)`, now-CLEANUP_RETENTION_MS)
 	return nil
 }
 
@@ -229,7 +234,7 @@ func scanState(row pgx.Row) (*shared.SessionState, error) {
 	var approvedAt, deniedAt, revokedAt, terminalAt, deliveredAt *int64
 	err := row.Scan(
 		&s.RequestID, &s.Code, &s.PollTokenHash, &s.Reason, &s.AgentLabel, &s.RequesterIP,
-		&s.CreatedAt, new(int64), &s.PendingExpiresAt, &s.DeliveryExpiresAt, &s.DeliveryTtlSeconds, &s.Status,
+		&s.RequestedByUserID, &s.CreatedAt, new(int64), &s.PendingExpiresAt, &s.DeliveryExpiresAt, &s.DeliveryTtlSeconds, &s.Status,
 		&itemsRaw, &grantsRaw, &publishedByID, &approvedByEmail, &approvedAt,
 		&deniedByID, &deniedByEmail, &deniedAt, &revokedAt, &revokedBy, &terminalAt, &s.DeliveryExpired,
 		&tokenHash, &deliveredAt,
@@ -293,7 +298,7 @@ func scanState(row pgx.Row) (*shared.SessionState, error) {
 }
 
 const sessionColumns = `request_id, code, poll_token_hash, reason, agent_label, requester_ip,
-	created_at, updated_at, pending_expires_at, delivery_expires_at, delivery_ttl_seconds, status,
+	COALESCE(requested_by_user_id, ''), created_at, updated_at, pending_expires_at, delivery_expires_at, delivery_ttl_seconds, status,
 	items, grants, approved_by_id, approved_by_email, approved_at,
 	denied_by_id, denied_by_email, denied_at, revoked_at, revoked_by, terminal_at, delivery_expired,
 	token_hash, delivered_at`
@@ -409,20 +414,22 @@ func (m *Manager) Init(ctx context.Context, input InitInput) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `INSERT INTO sessions (request_id, code, poll_token_hash, reason, agent_label, requester_ip,
+	_, err = tx.Exec(ctx, `INSERT INTO sessions (request_id, code, poll_token_hash, reason, agent_label, requester_ip, requested_by_user_id,
 		created_at, updated_at, pending_expires_at, delivery_expires_at, delivery_ttl_seconds, status, items, grants)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,'pending',$11,'[]')
+		VALUES ($1,$2,$3,$4,$5,$6,$12,$7,$7,$8,$9,$10,'pending',$11,'[]')
 		ON CONFLICT(request_id) DO NOTHING`,
 		input.RequestID, input.Code, input.PollTokenHash, input.Reason, input.AgentLabel, input.RequesterIP,
-		now, now+int64(input.PendingTtlSeconds)*1000, now+int64(input.DeliveryTtlSeconds)*1000, input.DeliveryTtlSeconds, string(itemsJSON))
+		now, now+int64(input.PendingTtlSeconds)*1000, now+int64(input.DeliveryTtlSeconds)*1000, input.DeliveryTtlSeconds, string(itemsJSON),
+		input.RequestedByUserID)
 	if err != nil {
 		return err
 	}
 	state := &shared.SessionState{
 		RequestID: input.RequestID, Code: input.Code, PollTokenHash: input.PollTokenHash,
 		Reason: input.Reason, AgentLabel: input.AgentLabel, RequesterIP: input.RequesterIP,
-		CreatedAt: now, PendingExpiresAt: now + int64(input.PendingTtlSeconds)*1000,
-		DeliveryExpiresAt: now + int64(input.DeliveryTtlSeconds)*1000,
+		RequestedByUserID: input.RequestedByUserID,
+		CreatedAt:         now, PendingExpiresAt: now + int64(input.PendingTtlSeconds)*1000,
+		DeliveryExpiresAt:  now + int64(input.DeliveryTtlSeconds)*1000,
 		DeliveryTtlSeconds: input.DeliveryTtlSeconds, Status: "pending",
 		Items: input.Items, Grants: []shared.Grant{},
 	}
@@ -462,7 +469,8 @@ func (m *Manager) PublicState(ctx context.Context, requestID string) (*shared.Pu
 	}
 	pub := &shared.PublicSessionState{
 		RequestID: s.RequestID, Code: s.Code, Reason: s.Reason, AgentLabel: s.AgentLabel,
-		RequesterIP: s.RequesterIP, CreatedAt: s.CreatedAt, PendingExpiresAt: s.PendingExpiresAt,
+		RequesterIP: s.RequesterIP, RequestedByUserID: s.RequestedByUserID,
+		CreatedAt: s.CreatedAt, PendingExpiresAt: s.PendingExpiresAt,
 		Status: s.Status, Items: s.Items, ApprovedBy: s.ApprovedBy, ApprovedAt: s.ApprovedAt,
 	}
 	if len(s.Grants) > 0 {

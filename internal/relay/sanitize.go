@@ -14,7 +14,9 @@ var (
 	}{
 		{regexp.MustCompile(`(?i)vs_[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}`), "vs_<redacted>"},
 		{regexp.MustCompile(`(?i)va_[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}`), "va_<redacted>"},
+		{regexp.MustCompile(`(?i)vr_[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}`), "vr_<redacted>"},
 		{regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}`), "Bearer <redacted>"},
+		{regexp.MustCompile(`(?i)Basic\s+[A-Za-z0-9+/=]{8,}`), "Basic <redacted>"},
 		{regexp.MustCompile(`agv_[A-Za-z0-9._~+/=-]{8,}`), "agv_<redacted>"},
 	}
 )
