@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -129,6 +130,32 @@ func TestCSRF(t *testing.T) {
 	req.Header.Set("Origin", "https://evil.example")
 	if err := VerifyCSRF(req, "https://vault.example", ""); err == nil {
 		t.Fatal("cross-origin csrf accepted")
+	}
+}
+
+func TestLogoutURLClearsApplicationAndTeamCookies(t *testing.T) {
+	cfg := Config{AccessTeamDomain: "https://team.cloudflareaccess.com"}
+	got := LogoutURL(cfg, "https://app.example.com", "https://app.example.com/admin/connections/new")
+	outer, err := url.Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outer.Host != "app.example.com" || outer.Path != "/cdn-cgi/access/logout" {
+		t.Fatalf("logout must start on application domain: %s", got)
+	}
+	teamRaw := outer.Query().Get("returnTo")
+	inner, err := url.Parse(teamRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inner.Host != "team.cloudflareaccess.com" || inner.Path != "/cdn-cgi/access/logout" {
+		t.Fatalf("logout must chain to team-domain logout: %q", teamRaw)
+	}
+	if gotReturn := inner.Query().Get("returnTo"); gotReturn != "https://app.example.com/admin/connections/new" {
+		t.Fatalf("unexpected final returnTo: %q", gotReturn)
+	}
+	if fallback := LogoutURL(Config{}, "https://app.example.com", "https://app.example.com/"); fallback != "https://app.example.com/" {
+		t.Fatalf("logout without Access config should return fallback: %q", fallback)
 	}
 }
 

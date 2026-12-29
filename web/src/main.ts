@@ -5,6 +5,7 @@ interface Identity {
   sub: string;
   email: string;
   name: string;
+  iat: number;
   source: string;
 }
 
@@ -17,6 +18,8 @@ interface Me {
   passkeyStepUpExpiresAt: number;
   csrf: string;
   logoutUrl: string;
+  reauthRequired?: boolean;
+  reauthUrl?: string;
   accessConfigured: boolean;
   vaultUrl: string;
   relayUrl: string;
@@ -163,7 +166,7 @@ async function api(path: string, options: { method?: string; body?: unknown; pla
   const data = (await response.json().catch(() => ({}))) as Record<string, any>;
   if (!response.ok) {
     if (typeof data.reauthUrl === "string" && data.reauthUrl) {
-      window.location.assign(data.reauthUrl);
+      return await redirectToReauth(data.reauthUrl);
     }
     if (data.error === "onboarding_required" && location.pathname !== "/account/onboarding") {
       window.location.assign("/account/onboarding");
@@ -175,6 +178,31 @@ async function api(path: string, options: { method?: string; body?: unknown; pla
     throw new Error(message);
   }
   return data;
+}
+
+function redirectToReauth(url: string): Promise<never> {
+  window.location.replace(url);
+  return new Promise<never>(() => {});
+}
+
+function accessSessionIsStale(): boolean {
+  if (!me || me.identity.source !== "access") return false;
+  if (me.reauthRequired) return true;
+  const iat = Number(me.identity.iat ?? 0);
+  if (!Number.isFinite(iat) || iat <= 0) return false;
+  return Date.now() - iat > 15 * 60 * 1000 - 5000;
+}
+
+async function ensureFreshAccess(): Promise<boolean> {
+  if (!accessSessionIsStale()) return true;
+  const next = location.pathname + location.search;
+  const data = (await api(`/api/me?next=${encodeURIComponent(next)}`)) as Me;
+  me = data;
+  if (data.reauthRequired && typeof data.reauthUrl === "string" && data.reauthUrl) {
+    window.location.replace(data.reauthUrl);
+    return false;
+  }
+  return true;
 }
 
 function showAccessRequired(): void {
@@ -301,6 +329,7 @@ function slugify(value: string): string {
 }
 
 async function viewConnectionForm(mode: "create" | "rotate", id?: string): Promise<void> {
+  if (!(await ensureFreshAccess())) return;
   let connection: { id: string; name: string; description: string; service: string; kind: string; version: number; requirePasskey?: boolean } | undefined;
   let rotateSettings: Record<string, any> = {};
   if (mode === "rotate" && id) {
@@ -595,6 +624,7 @@ async function submitConnectionForm(form: HTMLFormElement): Promise<void> {
 }
 
 async function viewConnectionDetail(id: string): Promise<void> {
+  if (!(await ensureFreshAccess())) return;
   const data = await api(`/api/admin/connections/${encodeURIComponent(id)}`);
   const c = data.connection;
   const versions: any[] = data.versions ?? [];
@@ -715,6 +745,7 @@ function relaySecretNotice(created: { id: string; name: string; url: string; tok
 }
 
 async function viewRelays(): Promise<void> {
+  if (!(await ensureFreshAccess())) return;
   const data = await api("/api/admin/relays");
   const relays: any[] = data.relays ?? [];
   const connections: any[] = data.connections ?? [];
@@ -770,6 +801,7 @@ async function viewRelays(): Promise<void> {
 }
 
 async function viewRelayDetail(id: string): Promise<void> {
+  if (!(await ensureFreshAccess())) return;
   const data = await api(`/api/admin/relays/${encodeURIComponent(id)}`);
   const relay = data.relay;
   const connections: any[] = data.connections ?? [];
@@ -845,6 +877,7 @@ async function viewRelayDetail(id: string): Promise<void> {
 // ── Admin: Access, sessions, audit ─────────────────────────────────────────
 
 async function viewAccess(): Promise<void> {
+  if (!(await ensureFreshAccess())) return;
   const data = await api("/api/admin/access");
   const users: any[] = data.users ?? [];
   const groups: any[] = data.groups ?? [];
@@ -1118,7 +1151,7 @@ async function getManageAssertion(): Promise<Record<string, string> | null> {
   const data = (await response.json().catch(() => ({}))) as Record<string, any>;
   if (response.status === 409 && data.error === "no_passkeys") return null;
   if (!response.ok) {
-    if (typeof data.reauthUrl === "string" && data.reauthUrl) window.location.assign(data.reauthUrl);
+    if (typeof data.reauthUrl === "string" && data.reauthUrl) return await redirectToReauth(data.reauthUrl);
     throw new Error(typeof data.detail === "string" ? data.detail : typeof data.error === "string" ? data.error : `Request failed (${response.status})`);
   }
   return collectAssertion(data);
@@ -1209,6 +1242,7 @@ function bindPasskeyRemove(useManage: boolean, stepUpUntil: number, showError: (
 }
 
 async function viewOnboarding(): Promise<void> {
+  if (!(await ensureFreshAccess())) return;
   const data = await api("/api/account/passkeys");
   const passkeys: any[] = data.passkeys ?? [];
   const rows = passkeyRows(passkeys);
@@ -1263,6 +1297,7 @@ async function viewOnboarding(): Promise<void> {
 }
 
 async function viewPasskeys(): Promise<void> {
+  if (!(await ensureFreshAccess())) return;
   const data = await api("/api/account/passkeys");
   const passkeys: any[] = data.passkeys ?? [];
   const stepUpUntil = Number(data.passkeyStepUpExpiresAt ?? 0);

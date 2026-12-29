@@ -72,6 +72,10 @@ func (a *App) handleAPIMe(w http.ResponseWriter, r *http.Request) {
 	origin := a.requestOrigin(r)
 	csrf := auth.EnsureCSRF(r, w, strings.HasPrefix(origin, "https://"))
 	vaultURL, relayURL := a.publicURLs(r)
+	reauthURL := a.reauthURL(r, "/admin")
+	if next := safeLocalReturnPath(r.URL.Query().Get("next")); next != "" {
+		reauthURL = a.reauthURLForPath(r, next)
+	}
 	shared.WriteJSON(w, 200, map[string]any{
 		"identity":               identity,
 		"status":                 state.Status,
@@ -80,7 +84,9 @@ func (a *App) handleAPIMe(w http.ResponseWriter, r *http.Request) {
 		"passkeyStepUpExpiresAt": a.passkeyStepUpExpiresAt(state, time.Now().UnixMilli()),
 		"admin":                  auth.IsAdmin(identity, a.cfg.AuthConfig()) && state.Status == "active",
 		"csrf":                   csrf,
-		"logoutUrl":              auth.LogoutURL(a.cfg.AuthConfig(), origin+"/"),
+		"logoutUrl":              auth.LogoutURL(a.cfg.AuthConfig(), origin, origin+"/"),
+		"reauthRequired":         !auth.IsFreshIdentity(identity, 15*time.Minute),
+		"reauthUrl":              reauthURL,
 		"accessConfigured":       auth.IsAccessConfigured(a.cfg.AuthConfig()),
 		"vaultUrl":               strings.TrimRight(vaultURL, "/"),
 		"relayUrl":               strings.TrimRight(relayURL, "/"),

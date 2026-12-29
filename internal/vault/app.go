@@ -408,21 +408,40 @@ func (a *App) requestOrigin(r *http.Request) string {
 	return requestOrigin(r, a.cfg)
 }
 
+func safeLocalReturnPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return ""
+	}
+	if strings.HasPrefix(raw, "/cdn-cgi/") || strings.ContainsAny(raw, "\r\n\\") {
+		return ""
+	}
+	return raw
+}
+
+func (a *App) reauthURLForPath(r *http.Request, returnPath string) string {
+	if safe := safeLocalReturnPath(returnPath); safe != "" {
+		returnPath = safe
+	} else {
+		returnPath = "/"
+	}
+	origin := a.requestOrigin(r)
+	return auth.LogoutURL(a.cfg.AuthConfig(), origin, origin+returnPath)
+}
+
 func (a *App) reauthURL(r *http.Request, fallbackPath string) string {
 	returnPath := fallbackPath
 	if referer := r.Header.Get("Referer"); referer != "" {
 		if idx := strings.Index(referer, "://"); idx >= 0 {
 			rest := referer[idx+3:]
 			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-				candidate := rest[slash:]
-				if !strings.HasPrefix(candidate, "//") && strings.HasPrefix(candidate, "/") {
+				if candidate := safeLocalReturnPath(rest[slash:]); candidate != "" {
 					returnPath = candidate
 				}
 			}
 		}
 	}
-	origin := a.requestOrigin(r)
-	return auth.LogoutURL(a.cfg.AuthConfig(), origin+returnPath)
+	return a.reauthURLForPath(r, returnPath)
 }
 
 // currentHuman authenticates the Access identity and records the login. It

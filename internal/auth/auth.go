@@ -334,10 +334,26 @@ func IsFreshIdentity(identity *shared.Identity, maxAge time.Duration) bool {
 	return now-identity.Iat <= maxAge.Milliseconds() && identity.Iat <= now+60_000
 }
 
-func LogoutURL(cfg Config, returnTo string) string {
+// LogoutURL builds a logout URL that clears both Access cookies: the
+// application-domain token on appOrigin and the global session token on the
+// team domain. Visiting only the team-domain logout leaves the application
+// cookie in place, so the next request still appears signed in.
+func LogoutURL(cfg Config, appOrigin, returnTo string) string {
 	issuer, err := AccessIssuer(cfg.AccessTeamDomain)
 	if err != nil {
-		return returnTo
+		if strings.TrimSpace(returnTo) != "" {
+			return returnTo
+		}
+		return "/"
 	}
-	return issuer + "/cdn-cgi/access/logout?returnTo=" + url.QueryEscape(returnTo)
+	appOrigin = strings.TrimRight(strings.TrimSpace(appOrigin), "/")
+	if strings.TrimSpace(returnTo) == "" {
+		returnTo = appOrigin + "/"
+	}
+	teamLogout := issuer + "/cdn-cgi/access/logout?returnTo=" + url.QueryEscape(returnTo)
+	if u, err := url.Parse(appOrigin); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+		appLogout := u.Scheme + "://" + u.Host + "/cdn-cgi/access/logout"
+		return appLogout + "?returnTo=" + url.QueryEscape(teamLogout)
+	}
+	return teamLogout
 }
