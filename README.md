@@ -407,12 +407,17 @@ visitors to another system.
 Self-description is public on the **vault** and needs no login:
 
 ```text
-GET  /                        plain-text guide for curl; HTML for browsers
+GET  /  and  /guide           plain-text guide for curl; HTML for browsers
 GET  /llms.txt                plain-text agent guide
-GET  /v1  and  /v1/guide      structured JSON guide
+GET  /docs                    public project + API docs (text/HTML/JSON)
+GET  /v1, /v1/guide, /v1/docs structured JSON guide/docs
 GET  /v1/cli.mjs              hosted zero-dependency CLI
-GET  /health                  health + guide/catalog URLs
+GET  /health                  health + version/guide/docs/catalog URLs
 ```
+
+Public docs and the guide require no login so agents can understand the project
+and API before authenticating; authentication is required to list available
+credentials and request scoped access.
 
 Catalog responses include `authenticated`, `account`, `catalogScope`, `relays`
 (active relays referenced by the permitted connections, each `{id,name,url}`),

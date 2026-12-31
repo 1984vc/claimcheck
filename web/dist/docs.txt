@@ -1,0 +1,144 @@
+CLAIMCHECK — PUBLIC DOCUMENTATION
+================================
+
+Claimcheck is a human-approved credential broker and egress proxy for agents.
+It lets an agent use an API or Postgres credential without ever seeing the raw
+secret. A human approves an explicit, short-lived request in a browser; the
+agent receives a scoped session token and sends traffic through a relay, which
+injects the stored credential upstream.
+
+Public documentation and the agent guide need no login:
+  Guide (text/HTML/JSON): https://vault.claimcheck.invalid/  and  https://vault.claimcheck.invalid/guide
+  Plain-text agent guide:  https://vault.claimcheck.invalid/llms.txt
+  Structured API guide:    https://vault.claimcheck.invalid/v1  and  https://vault.claimcheck.invalid/v1/guide
+  Structured docs:         https://vault.claimcheck.invalid/v1/docs
+  Public docs (this page): https://vault.claimcheck.invalid/docs (JSON with ?format=json or Accept: application/json)
+  Health/version:          https://vault.claimcheck.invalid/health
+  Hosted CLI:              https://vault.claimcheck.invalid/v1/cli.mjs
+
+Authentication is for credentials and approvals:
+  - Listing available credentials requires an agent catalog token (va_...):
+    GET https://vault.claimcheck.invalid/v1/catalog  Authorization: Bearer <va_...>
+    Get a va_... token through the human-approved login flow:
+      POST https://vault.claimcheck.invalid/v1/login {"label":"my-agent"}
+      Human opens loginUrl, signs in through Cloudflare Access, and authorizes.
+      Poll GET https://vault.claimcheck.invalid/v1/login/<loginId> with Authorization: Bearer <pollToken>.
+      HTTP 202 = pending; HTTP 200 = approved and returns the va_... token.
+  - Requesting a scoped session requires va_... + a human approval:
+      POST https://vault.claimcheck.invalid/v1/requests  Authorization: Bearer <va_...>
+      body: {"reason":"...","label":"...","items":[{"connection":"<id>","capability":"<cap>"}]}
+      Show the returned approveUrl to a human. They approve in a browser
+      (Cloudflare Access + passkey when required). Poll the returned pollUrl or
+      waitUrl with Authorization: Bearer <pollToken> to receive a one-time
+      short-lived vs_... session token.
+  - Using the relay requires a vs_... session token:
+      https://relay.claimcheck.invalid/v1/http/<connection>/<path>     (HTTP)
+      https://relay.claimcheck.invalid/v1/sql/<connection>/query        (SQL)
+      https://relay.claimcheck.invalid/v1/pg/<connection>               (Postgres wire tunnel over WebSocket)
+      Pass X-Vault-Session: vs_... (or Authorization: Bearer vs_...).
+  - Human approval/admin/account pages require Cloudflare Access sign-in:
+      /admin, /account/*, /approve/* and their /api/* endpoints. These are not
+      public API docs; they are the human control plane.
+
+API SUMMARY
+-----------
+Public endpoints (no Claimcheck login):
+  GET  /health                     Service health, version, guide/docs links
+  GET  /                           Agent guide (HTML for browsers, text for curl)
+  GET  /guide                      Alias for the agent guide
+  GET  /llms.txt                   Plain-text agent guide
+  GET  /docs                       Public docs (text/HTML/JSON)
+  GET  /v1                         Structured guide JSON
+  GET  /v1/guide                   Structured guide JSON
+  GET  /v1/docs                    Structured public docs JSON
+  GET  /v1/cli.mjs                 Hosted zero-dependency CLI
+  POST /v1/login                   Start human-approved agent login
+  GET  /v1/login/:id               Poll login with Bearer <pollToken>
+  GET  /v1/requests/:id            Poll request with Bearer <pollToken> (or ?wait=55)
+  GET  /v1/requests/:id/ws         WebSocket push for request approval
+  POST /v1/revoke                  Revoke a vs_... session token
+  *    /v1/http/:connection/*      Relay HTTP (requires vs_...)
+  POST /v1/sql/:connection/query   Relay SQL query (requires vs_...)
+  GET  /v1/pg/:connection          Relay Postgres tunnel WebSocket (requires vs_...)
+
+Catalog/request endpoints (require va_... catalog token):
+  GET  /v1/whoami                  Validate token, account, label, expiry
+  GET  /v1/catalog                 List permitted connections, capabilities, relays
+  POST /v1/requests                Create an explicit human-approved access request
+
+Token types:
+  va_...  Long-lived catalog token (default 30 days; 1-90) from login approval.
+          Used only for /v1/whoami, /v1/catalog, and POST /v1/requests.
+  vs_...  Short-lived, item-scoped, one-time session token from request approval.
+          Used on relay endpoints; TTL starts at approval.
+  pollToken  Secret returned when starting a login or request; used only to poll
+          that login/request until the one-time token is delivered.
+  Never log or share tokens. There is no endpoint that reveals stored credentials.
+
+DETAILS AND EXAMPLES
+--------------------
+1. Log in as an agent:
+   curl -sS -X POST https://vault.claimcheck.invalid/v1/login \
+     -H 'content-type: application/json' -d '{"label":"my-agent"}'
+   Show loginUrl to the human; poll the returned pollUrl with
+   Authorization: Bearer <pollToken> until HTTP 200 returns {"token":"va_..."}.
+
+2. Discover credentials:
+   curl -sS https://vault.claimcheck.invalid/v1/catalog -H "Authorization: Bearer <va_...>"
+   Unauthenticated catalog access returns 401 authentication_required. The
+   response includes connections[] with id, service, capabilities, TTL limits,
+   requirePasskey, basePath, and allowed relays[] (each {id,name,url}).
+
+3. Request access:
+   curl -sS -X POST https://vault.claimcheck.invalid/v1/requests \
+     -H "Authorization: Bearer <va_...>" \
+     -H 'content-type: application/json' \
+     -d '{"reason":"Use the API for my task","label":"my-agent","items":[{"connection":"<id>","capability":"read"}]}'
+   Show approveUrl to the human. Poll pollUrl/waitUrl with Bearer <pollToken>
+   until HTTP 200 returns the one-time vs_... session token.
+
+4. Call the relay:
+   curl -sS -H "X-Vault-Session: <vs_...>" <relay.url>/v1/http/<connection>/<path>
+   Use a relay listed for that connection in /v1/catalog. <path> is appended to
+   the connection's basePath; a path already including basePath is accepted too.
+   Never send the upstream credential yourself; the relay injects it.
+
+5. SQL and Postgres tunnel:
+   curl -sS -X POST <relay.url>/v1/sql/<connection>/query \
+     -H "X-Vault-Session: <vs_...>" -H 'content-type: application/json' \
+     -d '{"sql":"select now() as now","params":[]}'
+   For full Postgres sessions, connect over WebSocket to
+   <relay.url>/v1/pg/<connection> with the vs_... token, or use:
+     grant connect <connection> --port 5433
+
+6. Hosted CLI (Node 22+, no npm install):
+   curl -fsSL https://vault.claimcheck.invalid/v1/cli.mjs -o ~/.local/bin/grant && chmod +x ~/.local/bin/grant
+   grant login
+   grant catalog
+   grant grant <connection>:<capability> --reason "why"
+   grant proxy <connection> /path
+   grant sql <connection> "select now()"
+   grant connect <connection> --port 5433
+   grant revoke
+
+HUMAN CONTROL PLANE (NOT PUBLIC API DOCS)
+-----------------------------------------
+Cloudflare Access protects /admin*, /account*, /approve*, and their APIs. The
+vault independently verifies the Access JWT and requires passkeys for sensitive
+operations. Admin-configured people can add/rotate credentials, invite users,
+manage groups/permissions/relays, and audit sessions. Stored credentials are
+sealed in the browser with HPKE before upload; the vault and relay never return
+them to agents.
+
+RELAY NOTES
+-----------
+- Relay roots and unauthenticated responses are intentionally minimal and never
+  reveal upstream credentials or the vault URL.
+- Relay errors are JSON: {"error":"denied","reason":"..."} (401/403 etc.).
+- A 403 HTML Cloudflare error 1010 is an edge WAF/bot rule, not a Claimcheck
+  denial; set a User-Agent or use curl.
+- Postgres connections expose one write capability; use a least-privilege DB role.
+- Agents cannot approve their own requests. Ask a human admin to add connections
+  or grant permissions; do not ask for raw secrets in chat.
+
+More: https://vault.claimcheck.invalid/llms.txt  |  https://vault.claimcheck.invalid/v1  |  https://vault.claimcheck.invalid/v1/docs  |  https://vault.claimcheck.invalid/health

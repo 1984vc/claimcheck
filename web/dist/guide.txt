@@ -3,6 +3,7 @@ CLAIMCHECK — AGENT GUIDE
 
 You are talking to a human-approved credential broker at https://vault.claimcheck.invalid.
 It does NOT return raw API keys or passwords.
+Public docs (no login): https://vault.claimcheck.invalid/docs  |  JSON docs: https://vault.claimcheck.invalid/v1/docs
 Lifecycle:
   login -> catalog -> grant -> session -> proxy (and optional revoke)
 Never ask a human to paste a secret into chat. Never print or log tokens.

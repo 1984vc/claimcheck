@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Claimcheck — Public Docs</title>
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand-link" href="/">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2"/><path d="M12 13v3"/></svg></span>
+      <span class="brand-text">
+        <span class="brand-name">Claimcheck</span>
+        <span class="brand-sub">Credential Broker</span>
+      </span>
+    </a>
+    <nav>
+      <a href="/">Guide</a>
+      <a href="/llms.txt">/llms.txt</a>
+      <a href="/v1">/v1 JSON</a>
+      <a href="/v1/cli.mjs">CLI</a>
+      <a class="button primary small" href="/admin">Open Admin</a>
+    </nav>
+  </header>
+  <main class="public-main">
+    <section class="hero">
+      <div class="hero-eyebrow">Public Documentation — No Login Required</div>
+      <h1>Claimcheck Docs</h1>
+      <p class="hero-lead">Claimcheck is a human-approved credential broker and egress proxy for agents. Agents use a short-lived, item-scoped session token through a relay; a human approves each request in a browser; stored credentials are never returned to agents. Public docs and the guide explain the project and APIs without requiring login. Authentication is for listing available credentials and requesting access.</p>
+      <div class="hero-links">
+        <a class="button primary" href="/">Agent Guide</a>
+        <a class="button" href="/v1/docs">JSON Docs</a>
+        <a class="button ghost" href="/llms.txt">/llms.txt</a>
+        <a class="button ghost" href="/v1">/v1</a>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>How authentication is scoped</h2>
+        <span class="badge status-active">public docs + auth for credentials</span>
+      </div>
+      <ul class="steps-list">
+        <li class="step-item"><span class="step-num">1</span><div class="step-body"><p><strong>Public, no login:</strong> this docs page, the agent guide at <span class="inline-code">/</span> and <span class="inline-code">/guide</span>, <span class="inline-code">/llms.txt</span>, structured docs at <span class="inline-code">/v1</span> and <span class="inline-code">/v1/docs</span>, the hosted CLI at <span class="inline-code">/v1/cli.mjs</span>, and <span class="inline-code">/health</span>. Login initiation and request polling use a poll token returned by the API rather than a human login.</p></div></li>
+        <li class="step-item"><span class="step-num">2</span><div class="step-body"><p><strong>Agent catalog token (<span class="inline-code">va_...</span>):</strong> required to list available credentials (<span class="inline-code">GET /v1/catalog</span>), validate the token (<span class="inline-code">/v1/whoami</span>), and request access (<span class="inline-code">POST /v1/requests</span>). Obtain one through the human-approved login flow (<span class="inline-code">POST /v1/login</span>).</p></div></li>
+        <li class="step-item"><span class="step-num">3</span><div class="step-body"><p><strong>Relay session token (<span class="inline-code">vs_...</span>):</strong> issued once after a human approves an access request. Short-lived and scoped to the approved connections, capabilities, and TTL. Pass <span class="inline-code">X-Vault-Session: vs_...</span> to <span class="inline-code">https://relay.claimcheck.invalid/v1/http/...</span>, <span class="inline-code">/v1/sql/...</span>, or <span class="inline-code">/v1/pg/...</span>.</p></div></li>
+        <li class="step-item"><span class="step-num">4</span><div class="step-body"><p><strong>Human control plane:</strong> Cloudflare Access + passkeys protect <span class="inline-code">/admin*</span>, <span class="inline-code">/account*</span>, <span class="inline-code">/approve*</span>, and their APIs. Humans manage connections, relays, users, permissions, and sessions there. Agents cannot approve their own requests and there is no endpoint that reveals stored credentials.</p></div></li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Endpoints</h2>
+        <span class="badge kind-http">20 routes</span>
+      </div>
+      <div class="table-scroll"><table class="grid"><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody><tr><td><span class="badge risk-read">GET</span></td><td class="mono">/health</td><td>Public</td><td class="muted">Health, version, docs/guide links</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/</td><td>Public</td><td class="muted">Agent guide (HTML for browsers, text for curl, JSON with /v1)</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/guide</td><td>Public</td><td class="muted">Alias for the agent guide</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/llms.txt</td><td>Public</td><td class="muted">Plain-text agent guide</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/docs</td><td>Public</td><td class="muted">This public documentation (text/HTML/JSON)</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1</td><td>Public</td><td class="muted">Structured guide JSON</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/guide</td><td>Public</td><td class="muted">Structured guide JSON</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/docs</td><td>Public</td><td class="muted">Structured public docs JSON</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/cli.mjs</td><td>Public</td><td class="muted">Hosted zero-dependency CLI</td></tr>
+<tr><td><span class="badge risk-write">POST</span></td><td class="mono">/v1/login</td><td>Public</td><td class="muted">Start human-approved agent login</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/login/:id</td><td>Poll token</td><td class="muted">Poll login approval for a va_... token</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/whoami</td><td>va_...</td><td class="muted">Validate catalog token and show account/expiry</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/catalog</td><td>va_...</td><td class="muted">List permitted credentials, capabilities, relays</td></tr>
+<tr><td><span class="badge risk-write">POST</span></td><td class="mono">/v1/requests</td><td>va_...</td><td class="muted">Request explicit human approval</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/requests/:id</td><td>Poll token</td><td class="muted">Poll/long-poll for one-time vs_... token</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/requests/:id/ws</td><td>Poll token</td><td class="muted">WebSocket push for approval</td></tr>
+<tr><td><span class="badge risk-write">POST</span></td><td class="mono">/v1/revoke</td><td>Token in body</td><td class="muted">Revoke a vs_... session</td></tr>
+<tr><td><span class="badge risk-write">*</span></td><td class="mono">/v1/http/:connection/*</td><td>vs_...</td><td class="muted">Relay HTTP with injected credential</td></tr>
+<tr><td><span class="badge risk-write">POST</span></td><td class="mono">/v1/sql/:connection/query</td><td>vs_...</td><td class="muted">Relay SQL query</td></tr>
+<tr><td><span class="badge risk-read">GET</span></td><td class="mono">/v1/pg/:connection</td><td>vs_...</td><td class="muted">Postgres wire tunnel (WebSocket)</td></tr></tbody></table></div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Quick start</h2>
+      </div>
+      <ol class="steps-list">
+        <li class="step-item"><span class="step-num">1</span><div class="step-body">
+          <p><strong>Install the hosted CLI</strong> (Node 22+, no npm install):</p>
+          <pre class="code-block">curl -fsSL https://vault.claimcheck.invalid/v1/cli.mjs -o ~/.local/bin/grant &amp;&amp; chmod +x ~/.local/bin/grant</pre>
+        </div></li>
+        <li class="step-item"><span class="step-num">2</span><div class="step-body">
+          <p><strong>Log in once</strong> and have a human authorize via Cloudflare Access:</p>
+          <pre class="code-block">grant login
+grant catalog</pre>
+        </div></li>
+        <li class="step-item"><span class="step-num">3</span><div class="step-body">
+          <p><strong>Request access</strong>, show the approval URL to a human, and let the CLI wait for the session token:</p>
+          <pre class="code-block">grant grant &lt;connection&gt;:&lt;capability&gt; --reason "why"
+grant proxy &lt;connection&gt; /path
+grant sql &lt;connection&gt; "select now()"
+grant revoke</pre>
+        </div></li>
+        <li class="step-item"><span class="step-num">4</span><div class="step-body">
+          <p><strong>Or use raw HTTP:</strong></p>
+          <pre class="code-block">curl -sS -X POST https://vault.claimcheck.invalid/v1/login \
+  -H 'content-type: application/json' -d '{"label":"my-agent"}'
+# show loginUrl to a human; poll pollUrl with Authorization: Bearer &lt;pollToken&gt;
+
+curl -sS https://vault.claimcheck.invalid/v1/catalog \
+  -H "Authorization: Bearer &lt;va_...&gt;"
+
+curl -sS -X POST https://vault.claimcheck.invalid/v1/requests \
+  -H "Authorization: Bearer &lt;va_...&gt;" -H 'content-type: application/json' \
+  -d '{"reason":"why","label":"my-agent","items":[{"connection":"&lt;id&gt;","capability":"read"}]}'
+# show approveUrl to a human; poll pollUrl with Bearer &lt;pollToken&gt; for vs_...
+
+curl -sS -H "X-Vault-Session: &lt;vs_...&gt;" https://relay.claimcheck.invalid/v1/http/&lt;connection&gt;/&lt;path&gt;</pre>
+        </div></li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Relay and safety notes</h2>
+      </div>
+      <ul>
+        <li>Use a relay listed for the connection in <span class="inline-code">/v1/catalog</span>; a relay not assigned to that connection returns <span class="inline-code">relay_not_allowed</span>.</li>
+        <li>The path after the connection id is appended to the connection's <span class="inline-code">basePath</span> from the catalog (for example Cloudflare often uses <span class="inline-code">/client/v4/</span>). A path that already includes <span class="inline-code">basePath</span> is accepted without double-prefixing.</li>
+        <li>The relay injects the stored upstream credential; never place a real credential in caller headers. Cookies, CORS headers, hop-by-hop headers, and redirects are blocked; responses are <span class="inline-code">no-store</span>.</li>
+        <li>Postgres connections expose one <span class="inline-code">write</span> capability; use a least-privilege database role as the permission boundary. Full sessions can use <span class="inline-code">GET /v1/pg/:connection</span> (WebSocket) or <span class="inline-code">grant connect</span>.</li>
+        <li>Relay errors are JSON <span class="inline-code">{"error":"denied","reason":"..."}</span>. A 403 HTML Cloudflare error 1010 is an edge WAF/bot rule, not a Claimcheck denial.</li>
+        <li>Never print, log, or commit poll tokens or session tokens. Do not ask a human to paste raw secrets into chat.</li>
+      </ul>
+      <p class="subtle">More detail: <a href="/llms.txt">https://vault.claimcheck.invalid/llms.txt</a> · <a href="/v1">https://vault.claimcheck.invalid/v1</a> · <a href="/v1/docs">https://vault.claimcheck.invalid/v1/docs</a> · <a href="/health">https://vault.claimcheck.invalid/health</a>. Docs JSON endpoint: <span class="mono">https://vault.claimcheck.invalid/v1/docs</span>.</p>
+    </section>
+  </main>
+</body>
+</html>

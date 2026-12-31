@@ -27,7 +27,7 @@ import { spawn, execFileSync } from "node:child_process";
 
 const DEFAULT_VAULT_URL = "https://vault.claimcheck.invalid";
 const DEFAULT_RELAY_URL = "https://relay.claimcheck.invalid";
-const CLI_VERSION = "0.1.0";
+const CLI_VERSION = "0.1.1";
 
 function vaultUrl() {
   return (process.env.GRANT_URL || DEFAULT_VAULT_URL).replace(/\/+$/, "");

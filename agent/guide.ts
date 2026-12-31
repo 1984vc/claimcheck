@@ -19,6 +19,7 @@ export function agentGuideText(baseUrl: string, relayBaseUrl = ""): string {
 
 You are talking to a human-approved credential broker at ${u}.
 It does NOT return raw API keys or passwords.
+Public docs (no login): ${u}/docs  |  JSON docs: ${u}/v1/docs
 Lifecycle:
   login -> catalog -> grant -> session -> proxy (and optional revoke)
 Never ask a human to paste a secret into chat. Never print or log tokens.
@@ -327,6 +328,9 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
     description:
       "Human-approved credential broker for agents. Discover connections, create an access request, have a human approve it in a browser, poll once for a short-lived session token, then call the relay. The vault never returns raw credentials to agents.",
     guide: `${u}/`,
+    guideAlias: `${u}/guide`,
+    docs: `${u}/docs`,
+    docsJson: `${u}/v1/docs`,
     llmsTxt: `${u}/llms.txt`,
     cli: `${u}/v1/cli.mjs`,
     catalog: `${u}/v1/catalog`,
@@ -389,7 +393,9 @@ export function agentGuideJson(baseUrl: string, relayBaseUrl = ""): Record<strin
       ],
     },
     endpoints: {
-      guide: { method: "GET", path: "/", contentType: "text/plain for curl; HTML for browsers" },
+      guide: { method: "GET", path: "/", aliases: ["/guide"], contentType: "text/plain for curl; HTML for browsers" },
+      docs: { method: "GET", path: "/docs", contentType: "text/plain for curl; HTML for browsers; JSON with Accept or ?format=json" },
+      docsJson: { method: "GET", path: "/v1/docs" },
       llmsTxt: { method: "GET", path: "/llms.txt" },
       guideJson: { method: "GET", path: "/v1" },
       login: {
@@ -519,6 +525,7 @@ export function agentGuideHtml(baseUrl: string, relayBaseUrl = ""): string {
       </span>
     </a>
     <nav>
+      <a href="/docs">Docs</a>
       <a href="/v1/catalog">Catalog</a>
       <a href="/account/sessions">Sessions</a>
       <a href="/account/passkeys">Passkeys</a>
@@ -658,7 +665,8 @@ curl -sS -X POST ${escapeHtml(u)}/v1/revoke \\
         <table class="grid">
           <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
           <tbody>
-            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">${escapeHtml(u)}/</td><td class="muted">This guide (plain text for curl, HTML in a browser)</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">${escapeHtml(u)}/ or <a href="/guide">/guide</a></td><td class="muted">This guide (plain text for curl, HTML in a browser; public)</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/docs">${escapeHtml(u)}/docs</a></td><td class="muted">Public project and API docs (public; JSON at /v1/docs)</td></tr>
             <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/llms.txt">${escapeHtml(u)}/llms.txt</a></td><td class="muted">Plain-text agent guide</td></tr>
             <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/v1">${escapeHtml(u)}/v1</a></td><td class="muted">Structured JSON guide</td></tr>
             <tr><td><span class="badge risk-write">POST</span></td><td class="mono">${escapeHtml(u)}/v1/login</td><td class="muted">Start 30-day agent login: <span class="mono">{"label":"..."}</span></td></tr>

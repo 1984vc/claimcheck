@@ -32,8 +32,9 @@ The vault applies Postgres migrations embedded in `internal/store/migrations/` o
   - `/admin*`, `/account*`, `/approve*`
   - `/api/admin*`, `/api/account*`, `/api/approve*`
   - `/v1/catalog` and the rest of `/v1/*` remain public at the edge so agents can authenticate with `va_...` / `vs_...` / `vr_...`; the Go vault enforces its own auth/CSRF on protected routes.
-- Public agent routes stay reachable for agents:
-  - `/`, `/health`, `/llms.txt`, `/cli.mjs`, `/v1`, `/v1/*`, `/assets/*`
+- Public agent routes stay reachable for agents (no Access login):
+  - `/`, `/guide`, `/guide/`, `/llms.txt`, `/docs`, `/docs/`, `/health`, `/cli.mjs`, `/v1`, `/v1/*`, `/assets/*`
+  - Public docs explain the project and API contract; auth is required only for listing credentials (`/v1/catalog` with a `va_...` token), approvals, and using relay session tokens.
 - The Go vault verifies `Cf-Access-Jwt-Assertion` (RS256, issuer, audience, expiry, and `iat`) on every human route as defense-in-depth. `mdp@1984.vc` is the first admin user and is auto-provisioned on first login.
 
 ## Relay deployment (`claimcheck-relay`)

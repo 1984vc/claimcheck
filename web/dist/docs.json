@@ -1,0 +1,284 @@
+{
+  "service": "claimcheck",
+  "description": "Human-approved credential broker and egress proxy for agents. Public docs describe the project and API; authentication is required only for listing available credentials, creating/approving requests, and using short-lived relay sessions.",
+  "docs": "https://vault.claimcheck.invalid/docs",
+  "docsJson": "https://vault.claimcheck.invalid/v1/docs",
+  "guide": "https://vault.claimcheck.invalid/",
+  "guideAliases": [
+    "https://vault.claimcheck.invalid/guide",
+    "https://vault.claimcheck.invalid/llms.txt"
+  ],
+  "guideJson": "https://vault.claimcheck.invalid/v1",
+  "llmsTxt": "https://vault.claimcheck.invalid/llms.txt",
+  "health": "https://vault.claimcheck.invalid/health",
+  "cli": "https://vault.claimcheck.invalid/v1/cli.mjs",
+  "relay": "https://relay.claimcheck.invalid",
+  "publicWithoutLogin": {
+    "summary": "Project overview, public documentation, agent guide, CLI download, health/version, login initiation, polling with a poll token, and relay calls with a vs_... session token do not require a human login.",
+    "endpoints": [
+      "GET /",
+      "GET /guide",
+      "GET /llms.txt",
+      "GET /docs",
+      "GET /v1",
+      "GET /v1/guide",
+      "GET /v1/docs",
+      "GET /v1/cli.mjs",
+      "GET /health",
+      "POST /v1/login",
+      "GET /v1/login/:id (Bearer <pollToken>)",
+      "GET /v1/requests/:id (Bearer <pollToken>)",
+      "GET /v1/requests/:id/ws (Bearer <pollToken>)",
+      "POST /v1/revoke",
+      "ANY /v1/http/:connection/* (X-Vault-Session: vs_...)",
+      "POST /v1/sql/:connection/query (X-Vault-Session: vs_...)",
+      "GET /v1/pg/:connection (X-Vault-Session: vs_...; WebSocket)"
+    ]
+  },
+  "authentication": {
+    "humanControlPlane": "Cloudflare Access + passkeys protect /admin*, /account*, /approve* and their /api/* routes. Admin actions manage connections, relays, users, permissions, and sessions.",
+    "agentCatalog": {
+      "tokenPrefix": "va_...",
+      "lifetime": "30 days by default (1-90 days), issued after human approval of POST /v1/login",
+      "usedFor": [
+        "GET /v1/whoami",
+        "GET /v1/catalog",
+        "POST /v1/requests"
+      ],
+      "header": "Authorization: Bearer <va_...>",
+      "purpose": "Listing available credentials and requesting scoped access requires auth; public docs do not."
+    },
+    "relaySession": {
+      "tokenPrefix": "vs_...",
+      "lifetime": "short-lived, item-scoped, one-time delivery; TTL starts at approval",
+      "usedFor": [
+        "/v1/http/*",
+        "/v1/sql/*",
+        "/v1/pg/*"
+      ],
+      "header": "X-Vault-Session: <vs_...> or Authorization: Bearer <vs_...>"
+    },
+    "pollToken": "Secret returned when starting a login or access request; used only to poll that login/request. Never log or share tokens.",
+    "rawCredentials": "There is no endpoint that returns stored credentials to agents. Credentials are sealed in the browser and injected by the relay."
+  },
+  "endpoints": {
+    "health": {
+      "method": "GET",
+      "path": "/health",
+      "auth": "public"
+    },
+    "guide": {
+      "method": "GET",
+      "path": "/",
+      "aliases": [
+        "/guide",
+        "/llms.txt"
+      ],
+      "auth": "public",
+      "formats": [
+        "text",
+        "html",
+        "json"
+      ]
+    },
+    "docs": {
+      "method": "GET",
+      "path": "/docs",
+      "auth": "public",
+      "formats": [
+        "text",
+        "html",
+        "json"
+      ],
+      "query": {
+        "format": "json|html|text"
+      }
+    },
+    "guideJson": {
+      "method": "GET",
+      "path": "/v1",
+      "aliases": [
+        "/v1/guide"
+      ],
+      "auth": "public"
+    },
+    "docsJson": {
+      "method": "GET",
+      "path": "/v1/docs",
+      "auth": "public"
+    },
+    "cli": {
+      "method": "GET",
+      "path": "/v1/cli.mjs",
+      "aliases": [
+        "/cli.mjs"
+      ],
+      "auth": "public"
+    },
+    "login": {
+      "method": "POST",
+      "path": "/v1/login",
+      "auth": "public",
+      "body": {
+        "label": "optional agent name",
+        "ttlDays": "optional 1-90, default 30"
+      },
+      "response": {
+        "loginId": "uuid",
+        "loginUrl": "human opens this",
+        "pollUrl": "poll with pollToken",
+        "pollToken": "secret",
+        "expiresAt": "unix ms"
+      }
+    },
+    "loginPoll": {
+      "method": "GET",
+      "path": "/v1/login/:id",
+      "auth": "Bearer <pollToken>",
+      "statuses": {
+        "200": "approved; returns one-time va_... catalog token",
+        "202": "pending",
+        "403": "denied",
+        "410": "expired or already delivered"
+      }
+    },
+    "whoami": {
+      "method": "GET",
+      "path": "/v1/whoami",
+      "auth": "Bearer <va_...>",
+      "response": {
+        "authenticated": true,
+        "valid": true,
+        "account": {
+          "email": "user@example.com"
+        },
+        "token": {
+          "id": "uuid",
+          "label": "agent",
+          "scopes": [
+            "catalog"
+          ],
+          "createdAt": "unix ms",
+          "expiresAt": "unix ms"
+        }
+      }
+    },
+    "catalog": {
+      "method": "GET",
+      "path": "/v1/catalog",
+      "auth": "Bearer <va_...>",
+      "query": {
+        "service": "optional exact service filter"
+      },
+      "response": "200 {authenticated:true, account, catalogScope, relays, connections:[{id, service, kind, capabilities, maxTtlSeconds, defaultTtlSeconds, requirePasskey, basePath?, relays:[{id,name,url}]}], empty, emptyReason}",
+      "unauthenticated": "401 authentication_required"
+    },
+    "requests": {
+      "method": "POST",
+      "path": "/v1/requests",
+      "auth": "Bearer <va_...>",
+      "body": {
+        "reason": "1-500 chars",
+        "label": "optional agent name",
+        "items": [
+          {
+            "connection": "connection id from catalog",
+            "capability": "capability from catalog",
+            "ttlSeconds": "optional 10-3600"
+          }
+        ]
+      },
+      "response": {
+        "requestId": "uuid",
+        "approveUrl": "human opens this",
+        "pollUrl": "immediate poll endpoint",
+        "waitUrl": "long-poll endpoint (?wait=55)",
+        "wsUrl": "WebSocket endpoint",
+        "pollToken": "secret used only to poll",
+        "expiresAt": "unix ms"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/v1/requests/:id",
+      "auth": "Bearer <pollToken>",
+      "query": {
+        "wait": "optional 1-55 seconds"
+      },
+      "websocket": "GET /v1/requests/:id/ws with Authorization: Bearer <pollToken>",
+      "statuses": {
+        "200": "approved; includes one-time vs_... token",
+        "202": "pending",
+        "403": "denied",
+        "410": "expired/revoked/delivered"
+      }
+    },
+    "revoke": {
+      "method": "POST",
+      "path": "/v1/revoke",
+      "auth": "token in body",
+      "body": {
+        "token": "vs_..."
+      }
+    },
+    "relayHttp": {
+      "method": "ANY allowed by capability",
+      "url": "<relay.url>/v1/http/<connection>/<path>",
+      "auth": "X-Vault-Session: vs_...",
+      "note": "Use a relay listed in connections[].relays[]; path is appended to the connection basePath. Relay injects the stored credential and strips cookies, CORS, and hop-by-hop headers."
+    },
+    "relaySql": {
+      "method": "POST",
+      "url": "https://relay.claimcheck.invalid/v1/sql/<connection>/query",
+      "auth": "X-Vault-Session: vs_...",
+      "body": {
+        "sql": "string or string[]",
+        "params": "optional array",
+        "maxRows": "optional 1-5000, default 1000"
+      }
+    },
+    "relayPg": {
+      "method": "GET (WebSocket upgrade)",
+      "url": "https://relay.claimcheck.invalid/v1/pg/<connection>",
+      "auth": "X-Vault-Session: vs_... (or first WebSocket frame)",
+      "note": "Postgres wire tunnel; also available through `grant connect <connection> --port 5433`."
+    }
+  },
+  "hostedCli": {
+    "download": "https://vault.claimcheck.invalid/v1/cli.mjs",
+    "requires": "Node.js 22+ (no npm install)",
+    "commands": [
+      "login",
+      "catalog",
+      "grant",
+      "proxy",
+      "sql",
+      "connect",
+      "wrangler",
+      "run",
+      "wait",
+      "whoami",
+      "status",
+      "revoke",
+      "version"
+    ]
+  },
+  "humanControlPlane": {
+    "protectedBy": "Cloudflare Access JWT verification + WebAuthn passkeys",
+    "paths": [
+      "/admin*",
+      "/account*",
+      "/approve*",
+      "/api/admin*",
+      "/api/account*",
+      "/api/approve*"
+    ]
+  },
+  "rules": [
+    "Agents cannot approve their own requests; a human must open approveUrl.",
+    "Never print, log, or commit pollToken or session tokens.",
+    "Never ask a human to paste a raw credential into chat.",
+    "Use a least-privilege database role for Postgres connections.",
+    "Use a relay listed for the connection in /v1/catalog."
+  ]
+}

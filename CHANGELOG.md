@@ -9,6 +9,19 @@ follow [Semantic Versioning](https://semver.org/).
 ### Added
 - Nothing yet.
 
+## [0.1.1] - 2026-12-31
+
+### Added
+- Public `/guide` and `/docs` routes (including `/docs/`, `/v1/docs`, HTML,
+  plain-text, and JSON representations) for agents and readers without a login.
+- `/health`, the guide, and guide JSON now advertise the public docs and guide
+  URLs.
+
+### Changed
+- Cloudflare Access deployment docs now list `/guide` and `/docs` as public
+  paths; authentication remains required for listing credentials and scoped
+  access.
+
 ## [0.1.0] - 2026-12-31
 
 First tagged release of the unified Go vault + relay.

@@ -86,11 +86,16 @@ func (a *App) registerRoutes() {
 	m := a.mux
 	m.HandleFunc("GET /health", a.handleHealth)
 	m.HandleFunc("GET /{$}", a.handleGuide)
+	m.HandleFunc("GET /guide", a.handleGuide)
+	m.HandleFunc("GET /guide/", a.handleGuide)
 	m.HandleFunc("GET /llms.txt", a.handleGuide)
+	m.HandleFunc("GET /docs", a.handleDocs)
+	m.HandleFunc("GET /docs/", a.handleDocs)
 	m.HandleFunc("GET /cli.mjs", a.handleCLI)
 	m.HandleFunc("GET /v1/cli.mjs", a.handleCLI)
 	m.HandleFunc("GET /v1", a.handleGuideJSON)
 	m.HandleFunc("GET /v1/guide", a.handleGuideJSON)
+	m.HandleFunc("GET /v1/docs", a.handleDocsJSON)
 
 	m.HandleFunc("POST /v1/login", a.handleCreateAgentLogin)
 	m.HandleFunc("GET /v1/login/{id}", a.handlePollAgentLogin)
@@ -177,7 +182,9 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"ok": true, "service": "claimcheck", "keyLoaded": keyLoaded,
 		"role": a.cfg.Role, "accessConfigured": auth.IsAccessConfigured(a.cfg.AuthConfig()),
 		"version": version.Version, "commit": version.Commit, "buildDate": version.BuildDate,
-		"agentGuide": vaultURL + "/", "llmsTxt": vaultURL + "/llms.txt",
+		"agentGuide": vaultURL + "/", "guideAlias": vaultURL + "/guide",
+		"docs": vaultURL + "/docs", "docsJson": vaultURL + "/v1/docs",
+		"llmsTxt": vaultURL + "/llms.txt",
 		"guideJson": vaultURL + "/v1", "catalog": vaultURL + "/v1/catalog",
 	})
 }
@@ -220,32 +227,44 @@ func (a *App) renderedStatic(name string, r *http.Request) (string, error) {
 	return replaceURLPlaceholders(content, vaultURL, relayURL), nil
 }
 
-func (a *App) handleGuide(w http.ResponseWriter, r *http.Request) {
+func requestedDocKind(r *http.Request) string {
 	format := strings.ToLower(r.URL.Query().Get("format"))
 	accept := strings.ToLower(r.Header.Get("Accept"))
-	kind := "text"
 	if format == "json" || (format == "" && strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html")) {
-		kind = "json"
-	} else if format == "html" || (format == "" && strings.Contains(accept, "text/html")) {
-		kind = "html"
+		return "json"
 	}
-	a.writeGuide(w, r, kind)
+	if format == "html" || (format == "" && strings.Contains(accept, "text/html")) {
+		return "html"
+	}
+	return "text"
+}
+
+func (a *App) handleGuide(w http.ResponseWriter, r *http.Request) {
+	a.writeStaticDoc(w, r, "guide", requestedDocKind(r))
 }
 
 func (a *App) handleGuideJSON(w http.ResponseWriter, r *http.Request) {
-	a.writeGuide(w, r, "json")
+	a.writeStaticDoc(w, r, "guide", "json")
 }
 
-func (a *App) writeGuide(w http.ResponseWriter, r *http.Request, kind string) {
-	filename := "guide.txt"
+func (a *App) handleDocs(w http.ResponseWriter, r *http.Request) {
+	a.writeStaticDoc(w, r, "docs", requestedDocKind(r))
+}
+
+func (a *App) handleDocsJSON(w http.ResponseWriter, r *http.Request) {
+	a.writeStaticDoc(w, r, "docs", "json")
+}
+
+func (a *App) writeStaticDoc(w http.ResponseWriter, r *http.Request, prefix, kind string) {
+	filename := prefix + ".txt"
 	if kind == "json" {
-		filename = "guide.json"
+		filename = prefix + ".json"
 	} else if kind == "html" {
-		filename = "guide.html"
+		filename = prefix + ".html"
 	}
 	content, err := a.renderedStatic(filename, r)
 	if err != nil {
-		log.Printf("[vault] guide static missing: %s", shared.SanitizeErrorMessage(err))
+		log.Printf("[vault] %s static missing: %s", prefix, shared.SanitizeErrorMessage(err))
 		shared.WriteJSON(w, 503, map[string]string{"error": "service_unavailable"})
 		return
 	}

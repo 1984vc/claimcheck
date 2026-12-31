@@ -1,6 +1,6 @@
 {
   "name": "claimcheck",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Human-approved credential broker and egress proxy for agents: unified Go vault/relay with Postgres and TypeScript UI.",

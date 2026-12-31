@@ -2,6 +2,9 @@
   "service": "claimcheck",
   "description": "Human-approved credential broker for agents. Discover connections, create an access request, have a human approve it in a browser, poll once for a short-lived session token, then call the relay. The vault never returns raw credentials to agents.",
   "guide": "https://vault.claimcheck.invalid/",
+  "guideAlias": "https://vault.claimcheck.invalid/guide",
+  "docs": "https://vault.claimcheck.invalid/docs",
+  "docsJson": "https://vault.claimcheck.invalid/v1/docs",
   "llmsTxt": "https://vault.claimcheck.invalid/llms.txt",
   "cli": "https://vault.claimcheck.invalid/v1/cli.mjs",
   "catalog": "https://vault.claimcheck.invalid/v1/catalog",
@@ -73,7 +76,19 @@
     "guide": {
       "method": "GET",
       "path": "/",
+      "aliases": [
+        "/guide"
+      ],
       "contentType": "text/plain for curl; HTML for browsers"
+    },
+    "docs": {
+      "method": "GET",
+      "path": "/docs",
+      "contentType": "text/plain for curl; HTML for browsers; JSON with Accept or ?format=json"
+    },
+    "docsJson": {
+      "method": "GET",
+      "path": "/v1/docs"
     },
     "llmsTxt": {
       "method": "GET",

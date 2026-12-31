@@ -17,6 +17,7 @@
       </span>
     </a>
     <nav>
+      <a href="/docs">Docs</a>
       <a href="/v1/catalog">Catalog</a>
       <a href="/account/sessions">Sessions</a>
       <a href="/account/passkeys">Passkeys</a>
@@ -159,7 +160,8 @@ curl -sS -X POST https://vault.claimcheck.invalid/v1/revoke \
         <table class="grid">
           <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
           <tbody>
-            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">https://vault.claimcheck.invalid/</td><td class="muted">This guide (plain text for curl, HTML in a browser)</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono">https://vault.claimcheck.invalid/ or <a href="/guide">/guide</a></td><td class="muted">This guide (plain text for curl, HTML in a browser; public)</td></tr>
+            <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/docs">https://vault.claimcheck.invalid/docs</a></td><td class="muted">Public project and API docs (public; JSON at /v1/docs)</td></tr>
             <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/llms.txt">https://vault.claimcheck.invalid/llms.txt</a></td><td class="muted">Plain-text agent guide</td></tr>
             <tr><td><span class="badge risk-read">GET</span></td><td class="mono"><a href="/v1">https://vault.claimcheck.invalid/v1</a></td><td class="muted">Structured JSON guide</td></tr>
             <tr><td><span class="badge risk-write">POST</span></td><td class="mono">https://vault.claimcheck.invalid/v1/login</td><td class="muted">Start 30-day agent login: <span class="mono">{"label":"..."}</span></td></tr>

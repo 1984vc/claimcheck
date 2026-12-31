@@ -54,9 +54,11 @@ Minimum production configuration:
 | `CLOUDFLARE_TUNNEL_TOKEN` | optional; starts and supervises bundled `cloudflared` when present |
 
 Protect human routes with Cloudflare Access: `/admin*`, `/account*`, `/approve*`,
-`/api/admin*`, `/api/account*`, `/api/approve*`. Keep public agent routes
-reachable: `/`, `/health`, `/llms.txt`, `/cli.mjs`, `/v1`, `/v1/*`, and
-`/assets/*`.
+`/api/admin*`, `/api/account*`, `/api/approve*`. Keep public docs and agent
+routes reachable without login: `/`, `/guide`, `/guide/`, `/llms.txt`, `/docs`,
+`/docs/`, `/health`, `/cli.mjs`, `/v1`, `/v1/*`, and `/assets/*`. Public docs
+describe the project and API; authentication is for listing credentials and
+requesting or using scoped access.
 
 The vault verifies `Cf-Access-Jwt-Assertion` itself in addition to the edge
 policy. In production, missing Access configuration fails closed. Bootstrap
