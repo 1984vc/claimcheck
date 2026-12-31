@@ -1,39 +1,33 @@
 {
   "name": "claimcheck",
   "version": "0.1.0",
+  "private": true,
   "type": "module",
   "description": "Human-approved credential broker and egress proxy for agents: unified Go vault/relay with Postgres and TypeScript UI.",
   "license": "MIT",
   "scripts": {
-    "build:client": "node scripts/build-client.mjs",
+    "build": "npm run build:web && npm run build:go",
     "build:web": "node scripts/build-web.mjs",
+    "build:go": "node scripts/build-go.mjs",
     "build:relay": "node scripts/build-relay.mjs",
-    "relay:start": "./dist/relay",
-    "dev": "npm run build:client && wrangler dev -c wrangler.local.jsonc",
-    "deploy": "npm run build:client && wrangler deploy -c wrangler.jsonc",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build:client && vitest run",
+    "test": "npm run build:web && npm run test:go && npm run test:relay",
+    "test:go": "go test -mod=vendor ./...",
     "test:relay": "npm run build:relay && node --test test/relay/*.test.mjs",
-    "test:watch": "vitest",
-    "keygen": "node scripts/keygen.mjs"
+    "check:version": "node scripts/check-version.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {
     "@hpke/core": "^1.10.1",
-    "@hpke/dhkem-x25519": "^1.8.1",
-    "hono": "^5.0.3",
-    "pg": "^8.23.1",
-    "zod": "^4.6.7"
+    "@hpke/dhkem-x25519": "^1.8.1"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.11.3",
-    "@cloudflare/workers-types": "^5.20261214.1",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
+    "pg": "^8.23.1",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.173.1",
     "ws": "^8.23.4"
   },
   "engines": {

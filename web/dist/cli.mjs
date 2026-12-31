@@ -27,6 +27,7 @@ import { spawn, execFileSync } from "node:child_process";
 
 const DEFAULT_VAULT_URL = "https://vault.claimcheck.invalid";
 const DEFAULT_RELAY_URL = "https://relay.claimcheck.invalid";
+const CLI_VERSION = "0.1.0";
 
 function vaultUrl() {
   return (process.env.GRANT_URL || DEFAULT_VAULT_URL).replace(/\/+$/, "");
@@ -150,7 +151,7 @@ function parseFlags(args) {
 }
 
 function usage() {
-  console.log(`Claimcheck CLI (${vaultUrl()})
+  console.log(`Claimcheck CLI ${CLI_VERSION} (${vaultUrl()})
 Lifecycle: login -> catalog -> grant -> session -> proxy -> revoke
 
 Commands:
@@ -993,6 +994,11 @@ async function cmdRevoke() {
 
 const [cmd, ...rest] = process.argv.slice(2);
 switch (cmd) {
+  case "version":
+  case "--version":
+  case "-v":
+    console.log(`grant ${CLI_VERSION}`);
+    break;
   case "login":
     await cmdLogin(rest);
     break;

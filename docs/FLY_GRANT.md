@@ -54,7 +54,17 @@ The relay app is public on its own hostname and has no vault keys or Postgres cr
 
 ```sh
 npm run build:web
-go test ./...
-TEST_DATABASE_URL='postgres://...' go test ./internal/vault -run TestEndToEnd -v
+go test -mod=vendor ./...
+TEST_DATABASE_URL='postgres://...' go test -mod=vendor ./internal/vault -run TestEndToEnd -v
 npm run test:relay
 ```
+
+## Releases, upgrades, and rollback
+
+Tagged releases publish static binaries and GHCR images; see
+[docs/RELEASING.md](./RELEASING.md) and [docs/UPGRADING.md](./UPGRADING.md).
+The Fly configs in this repository describe the 1984 grant deployment and can be
+adapted to deploy a pinned GHCR image or a local build. Keep the vault on
+loopback (`HOST=127.0.0.1`) with `TRUSTED_PROXIES=127.0.0.1/32,::1/128` when
+cloudflared runs in the vault container. `/health` reports the running `version`,
+`commit`, and `buildDate` for release verification.

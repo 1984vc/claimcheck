@@ -1,0 +1,63 @@
+# Example only: replace every placeholder, use strong secrets, and put the vault
+# behind Cloudflare Tunnel + Access with TLS before exposing anything publicly.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: claimcheck
+      POSTGRES_USER: claimcheck
+      POSTGRES_PASSWORD: change-me-postgres-password
+    volumes:
+      - claimcheck-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U claimcheck -d claimcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  vault:
+    image: ghcr.io/1984vc/claimcheck-vault:0.1.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CLAIMCHECK_ROLE: vault
+      ENVIRONMENT: production
+      PORT: "8080"
+      HOST: "0.0.0.0"
+      DATABASE_URL: postgres://claimcheck:change-me-postgres-password@postgres:5432/claimcheck?sslmode=disable
+      # Generate locally with: claimcheck keygen --id kYYYYMMDD
+      VAULT_KEY_CURRENT: '{"id":"kYYYYMMDD","publicKey":"...","privateKey":"..."}'
+      VAULT_PUBLIC_URL: https://vault.example.com
+      VAULT_PUBLIC_HOST: vault.example.com
+      PROXY_PUBLIC_URL: https://relay.example.com
+      PROXY_PUBLIC_HOST: relay.example.com
+      WEBAUTHN_RP_ID: vault.example.com
+      WEBAUTHN_ORIGIN: https://vault.example.com
+      ACCESS_TEAM_DOMAIN: https://your-team.cloudflareaccess.com
+      ACCESS_AUD: replace-with-access-audience-tag
+      ADMIN_EMAILS: admin@example.com
+      BLOCKED_UPSTREAM_HOSTS: vault.example.com,relay.example.com,your-team.cloudflareaccess.com
+      TRUSTED_PROXIES: 127.0.0.1/32,::1/128
+      CLOUDFLARE_TUNNEL_TOKEN: replace-with-tunnel-token
+    # Keep this internal when cloudflared runs in the container. If you put an
+    # external reverse proxy in front, publish only to that trusted proxy.
+    expose:
+      - "8080"
+
+  relay:
+    image: ghcr.io/1984vc/claimcheck:0.1.0
+    depends_on:
+      - vault
+    environment:
+      CLAIMCHECK_ROLE: relay
+      PORT: "8080"
+      HOST: "0.0.0.0"
+      VAULT_URL: https://vault.example.com
+      VAULT_RELAY_TOKEN: replace-with-relay-token-from-admin-ui
+    ports:
+      - "8080:8080" # Put this behind TLS / a reverse proxy or Cloudflare Tunnel.
+      # Do not add database credentials or vault keys here.
+
+volumes:
+  claimcheck-postgres:

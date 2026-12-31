@@ -15,6 +15,7 @@ import (
 	"claimcheck/internal/crypto"
 	"claimcheck/internal/shared"
 	"claimcheck/internal/store"
+	"claimcheck/internal/version"
 )
 
 func actorOf(identity *shared.Identity) store.IdentityLike {
@@ -88,6 +89,7 @@ func (a *App) handleAPIMe(w http.ResponseWriter, r *http.Request) {
 		"reauthRequired":         !auth.IsFreshIdentity(identity, 15*time.Minute),
 		"reauthUrl":              reauthURL,
 		"accessConfigured":       auth.IsAccessConfigured(a.cfg.AuthConfig()),
+		"version":                version.Version,
 		"vaultUrl":               strings.TrimRight(vaultURL, "/"),
 		"relayUrl":               strings.TrimRight(relayURL, "/"),
 		"webAuthn":               map[string]any{"rpId": a.webAuthn.RPID, "origin": a.webAuthn.Origin, "ready": a.webReady},

@@ -217,6 +217,12 @@ a:hover {
   gap: 10px;
 }
 
+.app-version {
+  text-align: center;
+  font-size: 11px;
+  padding: 0 8px 2px;
+}
+
 .user-chip {
   display: flex;
   align-items: center;

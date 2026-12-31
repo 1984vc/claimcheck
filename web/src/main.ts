@@ -1,5 +1,5 @@
-import { recordAad } from "../../src/shared/aad";
-import { sealToPublicKey } from "../../src/crypto/hpke";
+import { recordAad } from "./aad";
+import { sealToPublicKey } from "./hpke";
 
 interface Identity {
   sub: string;
@@ -21,6 +21,7 @@ interface Me {
   reauthRequired?: boolean;
   reauthUrl?: string;
   accessConfigured: boolean;
+  version?: string;
   vaultUrl: string;
   relayUrl: string;
   webAuthn?: { rpId: string; origin: string; ready: boolean };
@@ -137,6 +138,7 @@ function layout(title: string, content: string, active = "", narrow = false): st
           </span>
         </div>
         ${logout}
+        <div class="app-version mono subtle">Claimcheck v${esc(me.version ?? "dev")}</div>
       </div>
     </aside>
     <div class="shell-main">
@@ -1121,7 +1123,16 @@ function bufferToB64url(value: ArrayBuffer | ArrayBufferView): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-async function collectAssertion(data: Record<string, any>): Promise<Record<string, string>> {
+interface AssertionFields {
+  challengeId: string;
+  credentialId: string;
+  clientDataJSON: string;
+  authenticatorData: string;
+  signature: string;
+  userHandle: string;
+}
+
+async function collectAssertion(data: Record<string, any>): Promise<AssertionFields> {
   if (!window.PublicKeyCredential || !navigator.credentials) throw new Error("This browser does not support passkeys (WebAuthn)");
   const publicKey = data.publicKey;
   const requestOptions = {
@@ -1142,7 +1153,7 @@ async function collectAssertion(data: Record<string, any>): Promise<Record<strin
   };
 }
 
-async function getManageAssertion(): Promise<Record<string, string> | null> {
+async function getManageAssertion(): Promise<AssertionFields | null> {
   const response = await fetch("/api/account/passkeys/manage/options", {
     method: "POST",
     credentials: "same-origin",
@@ -1157,7 +1168,7 @@ async function getManageAssertion(): Promise<Record<string, string> | null> {
   return collectAssertion(data);
 }
 
-function managePayload(manage: Record<string, string>): Record<string, string> {
+function managePayload(manage: AssertionFields): Record<string, string> {
   return {
     manageChallengeId: manage.challengeId,
     manageCredentialId: manage.credentialId,
@@ -1168,7 +1179,7 @@ function managePayload(manage: Record<string, string>): Record<string, string> {
   };
 }
 
-async function registerNewPasskey(name: string, manage: Record<string, string> | null): Promise<void> {
+async function registerNewPasskey(name: string, manage: AssertionFields | null): Promise<void> {
   if (!window.PublicKeyCredential || !navigator.credentials) throw new Error("This browser does not support passkeys (WebAuthn)");
   const options = await api("/api/account/passkeys/options", { method: "POST", body: {} });
   const publicKey = options.publicKey;

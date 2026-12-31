@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible problem with Claimcheck
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Do not include credentials, session tokens, vault keys, or exploit details. Security issues must be reported privately per SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Claimcheck version
+      description: Output of `claimcheck --version` or the release tag/image tag.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Runtime role
+      options:
+        - vault
+        - relay
+        - combined
+        - CLI / agent
+        - build / release tooling
+        - unsure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Minimal steps or commands. Redact hostnames/tokens as needed.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Deployment platform, Postgres version, browser/Node version, relevant non-secret configuration.

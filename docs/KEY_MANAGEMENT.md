@@ -353,17 +353,8 @@ has been retired.
 - Go local development sets `VAULT_KEY_CURRENT` (and optionally
   `VAULT_KEY_PREVIOUS`) in the process environment from a key generated with
   `go run ./cmd/claimcheck keygen`. Never reuse production keys locally.
-- The legacy Worker tests use `.dev.vars` and a fixed **test-only** key pair in
-  `vitest.config.ts`. Never reuse that key in any deployed environment.
-- Tests use `VAULT_KEY_PREVIOUS` only to verify that old envelopes still open
-  during rotation; production has no previous secret until a rotation is in
-  progress.
-
-## Legacy Cloudflare Worker deployments
-
-The original Worker implementation (`src/`, D1 `migrations/`) still reads
-`VAULT_KEY_CURRENT` and `VAULT_KEY_PREVIOUS` from Worker secrets or Secrets
-Store and stores envelopes in D1. For a legacy deployment, use the corresponding
-Wrangler commands (`wrangler secret put`, `wrangler d1 execute`) to install and
-inspect keys; the rotation, AAD, and rollback rules above are identical. New
-deployments should use the Go vault on Fly and Fly Managed Postgres.
+- Go tests generate ephemeral test-only keys in-process and use
+  `VAULT_KEY_PREVIOUS` only to verify that old envelopes still open during
+  rotation; production has no previous secret until a rotation is in progress.
+- Release binaries/images report `Claimcheck --version` metadata but never load
+  or store keys differently between releases.

@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { WebSocket } from "ws";
 import pg from "pg";
-import { renderCliScript } from "../../src/cli.ts";
+import { renderCliScript } from "../../agent/cli.ts";
 import {
   frontendFrame,
   getFreePort,

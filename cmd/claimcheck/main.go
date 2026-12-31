@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"claimcheck/internal/shared"
 	"claimcheck/internal/store"
 	"claimcheck/internal/vault"
+	"claimcheck/internal/version"
 	"claimcheck/web"
 )
 
@@ -58,9 +60,15 @@ func runKeygen(args []string) {
 
 func main() {
 	log.SetOutput(os.Stdout)
-	if len(os.Args) > 1 && os.Args[1] == "keygen" {
-		runKeygen(os.Args[2:])
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "version", "--version", "-v":
+			fmt.Println(version.Display())
+			return
+		case "keygen":
+			runKeygen(os.Args[2:])
+			return
+		}
 	}
 
 	role := strings.ToLower(envString("CLAIMCHECK_ROLE"))
@@ -162,9 +170,9 @@ func main() {
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	if role == "relay" || role == "proxy" {
-		log.Printf("[relay] listening on %s:%d; vault=%s", host, port, strings.TrimRight(envString("VAULT_URL"), "/"))
+		log.Printf("[relay] listening on %s:%d; vault=%s; version=%s commit=%s", host, port, strings.TrimRight(envString("VAULT_URL"), "/"), version.Version, version.Commit)
 	} else {
-		log.Printf("[claimcheck] role=%s listening on %s:%d", role, host, port)
+		log.Printf("[claimcheck] role=%s listening on %s:%d; version=%s commit=%s", role, host, port, version.Version, version.Commit)
 	}
 
 	serveErr := make(chan error, 1)

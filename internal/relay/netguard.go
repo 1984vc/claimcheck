@@ -13,6 +13,11 @@ import (
 // otherwise non-public address.
 var errBlockedUpstreamAddress = errors.New("upstream address is not allowed")
 
+// allowLoopbackUpstreams is injected only by the test relay build
+// (scripts/build-relay.mjs) so integration tests can use local mock upstreams.
+// Release builds leave it empty and always block loopback targets.
+var allowLoopbackUpstreams = ""
+
 func isForbiddenRelayIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -59,7 +64,13 @@ func safeDialControl(network, address string, _ syscall.RawConn) error {
 		return errBlockedUpstreamAddress
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || isForbiddenRelayIP(ip) {
+	if ip == nil {
+		return errBlockedUpstreamAddress
+	}
+	if isForbiddenRelayIP(ip) {
+		if allowLoopbackUpstreams == "1" && ip.IsLoopback() {
+			return nil
+		}
 		return errBlockedUpstreamAddress
 	}
 	return nil

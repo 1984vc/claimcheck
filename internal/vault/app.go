@@ -19,6 +19,7 @@ import (
 	"claimcheck/internal/shared"
 	"claimcheck/internal/store"
 	"claimcheck/internal/webauthn"
+	"claimcheck/internal/version"
 )
 
 const (
@@ -175,6 +176,7 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 	shared.WriteJSON(w, 200, map[string]any{
 		"ok": true, "service": "claimcheck", "keyLoaded": keyLoaded,
 		"role": a.cfg.Role, "accessConfigured": auth.IsAccessConfigured(a.cfg.AuthConfig()),
+		"version": version.Version, "commit": version.Commit, "buildDate": version.BuildDate,
 		"agentGuide": vaultURL + "/", "llmsTxt": vaultURL + "/llms.txt",
 		"guideJson": vaultURL + "/v1", "catalog": vaultURL + "/v1/catalog",
 	})

@@ -10,6 +10,12 @@ Include a minimal description, affected version/commit, and reproduction steps
 or a proof of concept where possible. Please avoid accessing or modifying data
 that does not belong to you.
 
+## Supported versions
+
+Security fixes are provided for the latest released minor version (currently
+the `0.1.x` line). Pre-release tags and unreleased commits are not supported for
+production use. See [CHANGELOG.md](./CHANGELOG.md) for release history.
+
 ## Scope and design notes
 
 Claimcheck is a credential broker. The vault is the trust anchor for stored

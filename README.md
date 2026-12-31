@@ -1,7 +1,8 @@
-> [!WARNING]
-> **Alpha software.** Claimcheck is early-stage and not ready for serious
-> production use. Don't trust it with credentials you can't afford to lose.
-> The API, data model, and deployment details may change.
+> [!NOTE]
+> **Pre-1.0 (0.1.x).** Claimcheck is under active development. Minor releases
+> may still include breaking changes; see [CHANGELOG.md](./CHANGELOG.md) and
+> [docs/UPGRADING.md](./docs/UPGRADING.md). Back up Postgres and your vault key
+> before upgrading.
 
 <p align="center">
   <img src="assets/icon.svg" width="96" height="96" alt="Claimcheck logo: a shield with a keyhole">
@@ -16,17 +17,20 @@
 </p>
 
 <p align="center">
-  <img alt="Go" src="https://img.shields.io/badge/Go-1.27%2B-00ADD8">
+  <img alt="CI" src="https://github.com/1984vc/claimcheck/actions/workflows/ci.yml/badge.svg">
+  <img alt="Release" src="https://img.shields.io/github/v/release/1984vc/claimcheck">
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.27.5%2B-00ADD8">
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16%2B-4169E1">
   <img alt="Cloudflare Access" src="https://img.shields.io/badge/Cloudflare-Access-F38020">
   <img alt="Node.js 22.12 or newer" src="https://img.shields.io/badge/Node.js-22.12%2B-5FA04E">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea043">
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-ffb000">
+  <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-ffb000">
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> •
   <a href="#screenshots">Screenshots</a> •
+  <a href="#quick-start">Quick start</a> •
+  <a href="#releases-and-installation">Releases</a> •
   <a href="#how-it-works">How it works</a> •
   <a href="#cli-and-api">CLI and API</a> •
   <a href="#deploying">Deploy</a> •
@@ -45,9 +49,7 @@ runtime roles: `vault`, `relay`, and `combined`. The vault holds the record key
 and Postgres access, serves the embedded TypeScript UI and agent API, and is
 reached through Cloudflare Tunnel + Access on Fly.io. The relay holds no keys and
 no database credentials, asks the vault to authorize each request, and exposes
-only a minimal public surface. The original Cloudflare Worker implementation
-(`src/`, `wrangler.example.jsonc`, D1 `migrations/`) remains in the repository for
-the legacy Worker deployment; new deployments should use the unified Go service.
+only a minimal public surface.
 
 <details>
 <summary>Contents</summary>
@@ -55,6 +57,7 @@ the legacy Worker deployment; new deployments should use the unified Go service.
 - [Screenshots](#screenshots)
 - [Use it when, and when not to](#use-it-when-and-when-not-to)
 - [Quick start](#quick-start)
+- [Releases and installation](#releases-and-installation)
 - [How it works](#how-it-works)
 - [CLI and API](#cli-and-api)
 - [Deploying](#deploying)
@@ -62,6 +65,7 @@ the legacy Worker deployment; new deployments should use the unified Go service.
 - [Security notes and design decisions](#security-notes-and-design-decisions)
 - [Project layout](#project-layout)
 - [Development](#development)
+- [Releases and changelog](#releases-and-changelog)
 - [License](#license)
 
 </details>
@@ -104,11 +108,11 @@ Do not use it when you need:
 
 ## Quick start
 
-Requires Node.js 22.12+, Go 1.27+, and a PostgreSQL database. Everything below
+Requires Node.js 22.12+, Go 1.27.5+, and a PostgreSQL database. Everything below
 runs locally and never touches production.
 
 ```sh
-npm install
+npm ci
 npm run build:web
 
 # Point this at a local Postgres database.
@@ -138,10 +142,9 @@ to serve a local relay in the same process.
 For checks:
 
 ```sh
-go test ./...
-npm run test:relay
-npm test          # legacy Worker/unit/WebAuthn/Access tests
 npm run typecheck
+npm test          # builds web, runs Go unit tests and relay tests
+npm run build     # build embedded web assets + dist/claimcheck binary
 ```
 
 > [!NOTE]
@@ -149,6 +152,32 @@ npm run typecheck
 > request header instead of a Cloudflare Access JWT, but only when
 > `ENVIRONMENT=development` (or `test`) **and** `ALLOW_INSECURE_DEV_AUTH=1` are
 > both set. That fallback is rejected when `ENVIRONMENT=production`.
+
+## Releases and installation
+
+Releases follow [Semantic Versioning](https://semver.org/) and are published on
+[GitHub Releases](https://github.com/1984vc/claimcheck/releases) with:
+
+- static binaries for Linux and macOS (`amd64`/`arm64`) with README and LICENSE
+- a versioned standalone `grant.mjs` CLI artifact
+- `SHA256SUMS`, an SPDX SBOM, and GitHub build-provenance attestations
+- multi-arch container images in GHCR:
+  - `ghcr.io/1984vc/claimcheck:<version>` (relay/combined)
+  - `ghcr.io/1984vc/claimcheck-vault:<version>` (vault + `cloudflared`)
+
+```sh
+# Install the release CLI (verifies SHA256SUMS):
+scripts/install-cli.sh 0.1.0
+
+# Or install the CLI hosted by your own vault (preconfigured with its URLs):
+curl -fsSL https://claimcheck.example.com/v1/cli.mjs -o ~/.local/bin/grant
+chmod +x ~/.local/bin/grant
+```
+
+`claimcheck --version`, `grant --version`, the vault `/health` endpoint, the
+admin sidebar, and image labels all report the build version. See
+[docs/RELEASING.md](./docs/RELEASING.md) for the release process and
+[CHANGELOG.md](./CHANGELOG.md) for notable changes.
 
 ## How it works
 
@@ -346,8 +375,7 @@ PostgreSQL authentication handshake (`SCRAM-SHA-256`, MD5, or cleartext), and
 then forwards raw protocol bytes. The database password never reaches the dev
 box. Tunnels are bound by the grant expiry, re-checked for revocation/kill
 switch every 30 seconds, and close cleanly on client disconnect or idle
-timeout. The legacy Worker relay returns `501` `tunnel_unsupported_on_worker`
-for this endpoint.
+timeout.
 
 ### Roles and host separation
 
@@ -373,10 +401,6 @@ The relay's public roots are deliberately minimal: `GET /health` returns only
 `{ok, service, role}`, and `GET /` and `GET /llms.txt` return a short neutral
 message. The relay never publishes the vault URL or redirects unauthenticated
 visitors to another system.
-
-The original Cloudflare Worker implementation still supports `VAULT_ROLE=vault`,
-`proxy`, and `combined` in `src/`, with D1 and Durable Objects. It is kept for
-the legacy Worker deployment and tests; it is not the active Fly grant stack.
 
 ## CLI and API
 
@@ -411,14 +435,19 @@ same `400 unavailable_item` response.
 | `POST /v1/sql/:connection/query` | `vs_...` | Postgres query relay |
 | `GET /v1/pg/:connection` (WebSocket) | `vs_...` | Postgres wire tunnel (Go relay only) |
 
-### Hosted CLI
+### Hosted and released CLI
 
 ```sh
+# Hosted by your vault (preconfigured defaults):
 curl -fsSL https://claimcheck.example.com/v1/cli.mjs \
   -o ~/.local/bin/grant && chmod +x ~/.local/bin/grant
+
+# Or install a pinned GitHub release (set GRANT_URL / GRANT_RELAY_URL):
+scripts/install-cli.sh 0.1.0
 ```
 
 ```sh
+grant --version
 grant login
 grant whoami
 grant catalog --service cloudflare
@@ -471,6 +500,14 @@ sequence, worked examples, WebSocket push details, and SQL examples.
 
 ## Deploying
 
+### Self-hosting (Docker / binaries / Fly)
+
+See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for generic deployment on any
+host or Docker Compose, including required production configuration and the
+release images in GHCR (`ghcr.io/1984vc/claimcheck:<version>` and
+`ghcr.io/1984vc/claimcheck-vault:<version>`). Upgrade, backup, and rollback
+procedures are in [docs/UPGRADING.md](./docs/UPGRADING.md).
+
 ### Fly grant vault (`claimcheck-grant`)
 
 The grant vault is the Go `vault` role packaged with `cloudflared` by
@@ -495,49 +532,31 @@ Non-secret vars live in `fly.grant.toml`:
 - TTLs (`PENDING_TTL_SECONDS`, `DELIVERY_TTL_SECONDS`, `DEFAULT_TTL_SECONDS`)
 
 The vault applies its embedded Postgres migrations on startup. `/health` should
-report `"ok":true`, `"keyLoaded":true`, `"accessConfigured":true`, and
-`"role":"vault"`. Open `https://claimcheck.1984vc.com/admin` to sign in through
-Cloudflare Access; the first matching admin is provisioned automatically.
+report `"ok":true`, `"keyLoaded":true`, `"accessConfigured":true`,
+`"role":"vault"`, and the expected `version`. Open
+`https://claimcheck.1984vc.com/admin` to sign in through Cloudflare Access; the
+first matching admin is provisioned automatically.
 
 ### Fly relay (`claimcheck-relay`)
 
 The relay is the Go `relay` role packaged by `Dockerfile` and configured by
-`fly.toml`. It needs only two secrets:
+`fly.toml`. `VAULT_URL` is a non-secret env var in `fly.toml`; the only required
+secret is the per-relay token:
 
 ```sh
-# VAULT_URL is an internal authorize backend and is never returned in public responses.
 fly secrets set -a claimcheck-relay \
-  VAULT_URL="https://claimcheck.1984vc.com" \
   VAULT_RELAY_TOKEN="<relay token from Admin → Relays>"
 fly deploy -c fly.toml -a claimcheck-relay
 ```
 
+Release images are also published to GHCR; pin a version or digest when
+deploying a release image, for example
+`ghcr.io/1984vc/claimcheck:<version>` and
+`ghcr.io/1984vc/claimcheck-vault:<version>`.
+
 The relay's `/health` reports `{"ok":true,"service":"claimcheck","role":"proxy"}`.
 Its `/` and `/llms.txt` return a minimal neutral message; never expose the vault
 URL or add a guide link to the relay's unauthenticated responses.
-
-### Legacy Cloudflare Worker deployment
-
-The original Worker code in `src/` can still be deployed with D1, Durable
-Objects, and Cloudflare Access. Use `wrangler.example.jsonc` as a starting
-template (copy to gitignored `wrangler.jsonc`) and apply the migrations in
-`migrations/`. This legacy path is separate from the active Fly grant stack and
-uses `VAULT_ROLE` (`combined`, `vault`, or `proxy`) instead of
-`CLAIMCHECK_ROLE`.
-
-### Deploying through the relay
-
-`scripts/wrangler-relay.mjs` runs Wrangler through the relay using a vault
-session that grants Cloudflare API access (including static asset uploads):
-
-```sh
-VAULT_SESSION="vs_..." \
-VAULT_RELAY_URL="https://relay.claimcheck.example.com" \
-VAULT_CONNECTION="<cloudflare-connection-id>" \
-CLOUDFLARE_ACCOUNT_ID="<account-id>" \
-node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
-  --upload-source-maps=false --minify
-```
 
 ## Configuration reference
 
@@ -562,7 +581,6 @@ node scripts/wrangler-relay.mjs deploy -c wrangler.jsonc \
 | `VAULT_URL` / `VAULT_RELAY_TOKEN` | Relay-only settings for the vault authorize backend and per-relay secret. |
 | `PORT` / `HOST` | Listen address; defaults to `8080` / `127.0.0.1` for the vault role and `0.0.0.0` for relay/combined. |
 | `PG_TUNNEL_*` | Relay Postgres tunnel intervals (`RECHECK_MS`, `IDLE_MS`, `PING_MS`, `PONG_MS`, `HANDSHAKE_MS`, `AUTH_MS`). |
-| `VAULT_ROLE` | Legacy Cloudflare Worker role: `combined` (default), `vault`, or `proxy`. |
 
 ## Security notes and design decisions
 
@@ -602,7 +620,7 @@ See [SECURITY.md](./SECURITY.md) for reporting and security scope.
 ## Project layout
 
 ```text
-cmd/claimcheck/             Go entrypoint: keygen, roles, cloudflared supervisor
+cmd/claimcheck/             Go entrypoint: version, keygen, roles, cloudflared supervisor
 internal/
   auth/                     Cloudflare Access JWT verification, admin checks, CSRF
   crypto/                   HPKE open/seal, keyring, previous-key rotation
@@ -611,32 +629,41 @@ internal/
   shared/                   types, validation, SSRF/path/header policy, encoding
   store/                    Postgres store and embedded migrations
   vault/                    HTTP API, admin/account/approve routes, UI assets, WebAuthn
+  version/                  build-time version/commit/build-date metadata
   webauthn/                 CBOR/COSE/ES256 verification and WebAuthn config
 internal/store/migrations/  Postgres schema (embedded and auto-applied)
 web/
   src/main.ts               TypeScript SPA for admin, account, approval, and agent guide
+  src/aad.ts, src/hpke.ts   browser-side record AAD and HPKE sealing
   index.html, embed.go      shell and Go embed wrapper
   dist/                     generated embedded assets (app.js/css, guide.*, cli.mjs)
-scripts/build-web.mjs       build SPA and export guide/CLI placeholder assets
-scripts/build-relay.mjs     build the Go relay binary for local tests
-scripts/keygen.mjs          legacy Node key generator wrapper
-src/                        legacy Cloudflare Worker implementation, TS UI source,
-                            shared guide/CLI source, D1 schema helpers
-migrations/                 legacy D1 migrations
-test/                       Go relay, legacy Worker, unit, Access, and WebAuthn tests
-docs/FLY_GRANT.md           Fly grant vault + Tunnel + Access deployment notes
-docs/KEY_MANAGEMENT.md      record-key storage, rotation, rollback, recovery runbook
+agent/
+  cli.ts                    hosted/released zero-dependency CLI source
+  guide.ts                  agent guide source (text, JSON, HTML)
+scripts/
+  build-web.mjs             build SPA and export guide/CLI placeholder assets
+  build-go.mjs              build versioned dist/claimcheck binary
+  build-relay.mjs           build versioned dist/relay binary for tests
+  build-info.mjs            read VERSION / git metadata and Go ldflags
+  export-static.ts          generate embedded guide and CLI assets
+  check-version.mjs         verify VERSION, package.json, package-lock.json sync
+  bump-version.mjs          bump version files before tagging
+  release-notes.mjs         extract CHANGELOG section for a release tag
+  install-cli.sh            checksum-verified CLI installer from GitHub Releases
+test/relay/                 Go relay HTTP, SQL, and Postgres wire tunnel tests
+docs/                       deployment, releasing, upgrading, Fly, key management
+.github/workflows/          CI and tag-driven release workflows
+VERSION, CHANGELOG.md       release version source and curated changelog
 Dockerfile / fly.toml        relay image and Fly config
 Dockerfile.grant / fly.grant.toml  grant vault image (with cloudflared) and Fly config
+docker-compose.example.yml  self-hosting starting point
 assets/                     Claimcheck icon
 ```
 
-This tree leaves out generated `public/assets`, dependencies, and deployment
-configs (`wrangler.jsonc`, `wrangler.falkens.jsonc`) that are gitignored.
-
-`web/dist` is embedded in the Go binary. After editing `src/guide.ts`,
-`src/cli.ts`, `web/src/main.ts`, or CSS/assets, run `npm run build:web` so the Go
-vault serves the updated files.
+`web/dist` is embedded in the Go binary. After editing `agent/guide.ts`,
+`agent/cli.ts`, `web/src/main.ts`, or CSS/assets, run `npm run build:web` so the
+Go vault serves the updated files. Release builds inject version metadata from
+`VERSION` via `scripts/build-go.mjs` or the release workflow.
 
 To read the current Go code, start with these files in order:
 
@@ -652,28 +679,37 @@ To read the current Go code, start with these files in order:
 ## Development
 
 ```sh
+npm ci                    # install build/test dependencies (Node 22.12+; 24 recommended)
 npm run build:web         # bundle the SPA and regenerate embedded guide/CLI assets
-go test ./...             # Go unit and vault tests
-npm run test:relay        # Go relay + HTTP + SQL + Postgres wire tunnel tests
-npm test                  # legacy Worker unit/WebAuthn/Access/e2e tests
 npm run typecheck         # TypeScript checks
-npm run build:relay       # build the Go binary at dist/relay
+go test -mod=vendor ./... # Go unit and vault tests
+npm run test:relay        # Go relay + HTTP + SQL + Postgres wire tunnel tests
+npm run build:go          # build dist/claimcheck with version metadata
+npm run check:version     # verify VERSION/package files are in sync
 ```
 
 For the Postgres end-to-end vault test:
 
 ```sh
-TEST_DATABASE_URL='postgres://...' go test ./internal/vault -run TestEndToEnd -v
+TEST_DATABASE_URL='postgres://...' go test -mod=vendor ./internal/vault -run TestEndToEnd -v
 ```
 
 > [!TIP]
 > Local development uses a local Postgres database and the Go vault's development
-> auth mode; no production bindings or real credentials are needed. The legacy
-> Worker tests use `wrangler.local.jsonc` and a local D1 database.
+> auth mode; no production bindings or real credentials are needed.
 
 To add a new connection kind or capability rule, start in
-`internal/shared/validation.go` (and the legacy TypeScript counterpart in
-`src/shared/validation.ts`); the browser form presets live in `web/src/main.ts`.
+`internal/shared/validation.go`; the browser form presets live in
+`web/src/main.ts`.
+
+## Releases and changelog
+
+- Notable changes are recorded manually in [CHANGELOG.md](./CHANGELOG.md).
+- Release/versioning policy and the tagging runbook are in
+  [docs/RELEASING.md](./docs/RELEASING.md).
+- Upgrade, backup, and rollback steps are in
+  [docs/UPGRADING.md](./docs/UPGRADING.md).
+- Contributing guidelines are in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 

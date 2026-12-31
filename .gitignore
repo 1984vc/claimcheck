@@ -1,13 +1,6 @@
 node_modules/
-.wrangler/
-.dev.vars
-.dev.vars.*
-!.dev.vars.example
-wrangler.jsonc
-wrangler.falkens.jsonc
+dist/
+.web-static-export.mjs
+coverage/
 *.log
 .DS_Store
-coverage/
-dist/
-public/assets/app.js
-public/assets/icon.svg
